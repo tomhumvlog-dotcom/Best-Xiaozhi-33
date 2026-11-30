@@ -1,5 +1,6 @@
 #include <esp_err.h>
 #include <esp_log.h>
+#include <esp_netif.h>
 #include <material_symbols.h>
 #include <cstdlib>
 #include <cstring>
@@ -196,13 +197,10 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
     auto& board = Board::GetInstance();
     auto codec = board.GetAudioCodec();
 
-    // Update mute icon
-    {
-        DisplayLockGuard lock(this);
-        if (mute_label_ == nullptr) {
-            return;
-        }
+    DisplayLockGuard lock(this);
 
+    // Update mute icon
+    if (mute_label_ != nullptr) {
         // Update icon if mute state changes
         if (codec->output_volume() == 0 && !muted_) {
             muted_ = true;
@@ -213,25 +211,47 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
         }
     }
 
-    // Update time — show HH:MM when idle; refresh immediately on state
-    // transitions (update_all=true) and on every minute change thereafter.
+    // Update time and IP — show HH:MM and IP when idle; refresh immediately on state
+    // transitions (update_all=true) and whenever the minute or IP changes thereafter.
     if (app.GetDeviceState() == kDeviceStateIdle) {
+        std::string time_part;
         time_t now = time(NULL);
         struct tm* tm_now = localtime(&now);
         if (tm_now->tm_year >= 2025 - 1900) {
-            int cur_min = tm_now->tm_hour * 60 + tm_now->tm_min;
-            if (update_all || cur_min != last_displayed_clock_min_) {
-                last_displayed_clock_min_ = cur_min;
-                char time_str[16];
-                strftime(time_str, sizeof(time_str), "%H:%M", tm_now);
-                SetStatus(time_str);
-            }
+            char time_str[16];
+            strftime(time_str, sizeof(time_str), "%H:%M", tm_now);
+            time_part = time_str;
         } else {
             ESP_LOGW(TAG, "System time not set (tm_year=%d)", tm_now->tm_year);
         }
+
+        std::string ip_part;
+        esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+        if (netif != nullptr) {
+            esp_netif_ip_info_t ip_info;
+            if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK && ip_info.ip.addr != 0) {
+                char ip_str[16];
+                snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&ip_info.ip));
+                ip_part = ip_str;
+            }
+        }
+
+        std::string idle_status;
+        if (!time_part.empty() && !ip_part.empty()) {
+            idle_status = time_part + " " + ip_part;
+        } else if (!ip_part.empty()) {
+            idle_status = ip_part;
+        } else if (!time_part.empty()) {
+            idle_status = time_part;
+        }
+
+        if (!idle_status.empty() && (update_all || idle_status != last_idle_status_)) {
+            last_idle_status_ = idle_status;
+            SetStatus(idle_status.c_str());
+        }
     } else {
-        // Reset so the clock re-appears immediately when idle resumes.
-        last_displayed_clock_min_ = -1;
+        // Reset so the status re-appears immediately when idle resumes.
+        last_idle_status_.clear();
     }
 
     esp_pm_lock_acquire(pm_lock_);
@@ -258,7 +278,6 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
                                   : (battery_level >= 100 ? 7 : 1 + ((battery_level - 1) * 6 / 99));
             icon = levels[level_index];
         }
-        DisplayLockGuard lock(this);
         if (battery_label_ != nullptr && battery_icon_ != icon) {
             battery_icon_ = icon;
             lv_label_set_text(battery_label_, battery_icon_);
@@ -296,7 +315,6 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
             allowed_states.end()) {
             icon = board.GetNetworkStateIcon();
             if (network_label_ != nullptr && icon != nullptr && network_icon_ != icon) {
-                DisplayLockGuard lock(this);
                 network_icon_ = icon;
                 lv_label_set_text(network_label_, network_icon_);
             }

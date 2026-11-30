@@ -11,9 +11,11 @@
 #include "system_info.h"
 #include "text_glyph_payload.h"
 #include "websocket_protocol.h"
+#include "web_server.h"
 
 #include <driver/gpio.h>
 #include <esp_log.h>
+#include <esp_netif.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
 #include <cstring>
@@ -132,7 +134,19 @@ void Application::Initialize() {
                 case NetworkEvent::Connected: {
                     std::string msg = Lang::Strings::CONNECTED_TO;
                     msg += data;
-                    display->ShowNotification(msg.c_str(), 30000);
+
+                    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+                    if (netif) {
+                        esp_netif_ip_info_t ip_info;
+                        if (esp_netif_get_ip_info(netif, &ip_info) == ESP_OK) {
+                            char ip_str[16];
+                            snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&ip_info.ip));
+                            msg += "\nIP: ";
+                            msg += ip_str;
+                        }
+                    }
+
+                    display->ShowNotification(msg.c_str(), 5000);
                     xEventGroupSetBits(event_group_, MAIN_EVENT_NETWORK_CONNECTED);
                     break;
                 }
@@ -290,6 +304,7 @@ void Application::Run() {
 
 void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
+    WebServer::GetInstance().Start();
     auto state = GetDeviceState();
 
     if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
@@ -316,6 +331,7 @@ void Application::HandleNetworkConnectedEvent() {
 }
 
 void Application::HandleNetworkDisconnectedEvent() {
+    WebServer::GetInstance().Stop();
     // Close current conversation when network disconnected
     auto state = GetDeviceState();
     if (state == kDeviceStateNotifying) {
@@ -647,8 +663,9 @@ void Application::InitializeProtocol() {
                         glyphs.clear();
                     }
                     ESP_LOGI(TAG, "<< %s", text->valuestring);
-                    Schedule([display, message = std::string(text->valuestring),
+                    Schedule([this, display, message = std::string(text->valuestring),
                               glyphs = std::move(glyphs), bpp]() {
+                        this->AddChatHistory("assistant", message);
                         display->AddTextGlyphs(glyphs, bpp);
                         display->SetChatMessage("assistant", message.c_str());
                     });
@@ -663,8 +680,9 @@ void Application::InitializeProtocol() {
                     glyphs.clear();
                 }
                 ESP_LOGI(TAG, ">> %s", text->valuestring);
-                Schedule([display, message = std::string(text->valuestring),
+                Schedule([this, display, message = std::string(text->valuestring),
                           glyphs = std::move(glyphs), bpp]() {
+                    this->AddChatHistory("user", message);
                     display->AddTextGlyphs(glyphs, bpp);
                     display->SetChatMessage("user", message.c_str());
                 });
@@ -770,6 +788,7 @@ void Application::DismissAlert() {
         display->SetStatus(Lang::Strings::STANDBY);
         display->SetEmotion("neutral");
         display->SetChatMessage("system", "");
+        display->UpdateStatusBar(true);
     }
 }
 
@@ -1017,6 +1036,7 @@ void Application::HandleStateChangedEvent() {
                 display->ClearChatMessages();  // Clear messages first
                 display->SetEmotion(
                     "neutral");  // Then set emotion (wechat mode checks child count)
+                display->UpdateStatusBar(true);
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
@@ -1101,9 +1121,18 @@ void Application::ConfigureWakeWordForListening() {
 }
 
 void Application::StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles) {
-    if (GetDeviceState() != kDeviceStateIdle || notify_player_.IsBusy()) {
-        ESP_LOGW(TAG, "Ignoring notify message while device is busy");
+    auto state = GetDeviceState();
+    if (state == kDeviceStateListening) {
+        StopListening();
+    } else if (state == kDeviceStateSpeaking) {
+        AbortSpeaking(kAbortReasonNone);
+    } else if (state != kDeviceStateIdle) {
+        ESP_LOGW(TAG, "Ignoring notify message while device is in state %d", state);
         return;
+    }
+
+    if (notify_player_.IsBusy()) {
+        notify_player_.Stop();
     }
 
     auto& board = Board::GetInstance();
@@ -1299,6 +1328,72 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
     }
 }
 
+void Application::ChatText(const std::string& text) {
+    if (!protocol_) {
+        return;
+    }
+
+    auto state = GetDeviceState();
+
+    auto do_chat = [this, text]() {
+        if (!SetDeviceState(kDeviceStateConnecting)) {
+            return;
+        }
+
+        auto continue_chat = [this, text]() {
+            if (GetDeviceState() != kDeviceStateConnecting) {
+                return;
+            }
+            auto& board = Board::GetInstance();
+            board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+
+            if (!protocol_->IsAudioChannelOpened()) {
+                if (!protocol_->OpenAudioChannel()) {
+                    SetDeviceState(kDeviceStateIdle);
+                    return;
+                }
+            }
+            
+            ESP_LOGI(TAG, "Sending text chat: %s", text.c_str());
+            protocol_->SendTextQuery(text);
+            
+            // Assume the server will respond with TTS which triggers Speaking state
+            // Or we just go to Speaking state directly to wait for audio
+            SetDeviceState(kDeviceStateSpeaking);
+            board.GetDisplay()->SetChatMessage("user", text.c_str());
+        };
+
+        if (!protocol_->IsAudioChannelOpened()) {
+            Schedule(continue_chat);
+        } else {
+            continue_chat();
+        }
+    };
+
+    if (state == kDeviceStateIdle) {
+        Schedule([this, do_chat]() {
+            if (GetDeviceState() == kDeviceStateIdle) {
+                do_chat();
+            }
+        });
+    } else if (state == kDeviceStateNotifying) {
+        Schedule([this, do_chat]() {
+            if (GetDeviceState() == kDeviceStateNotifying) {
+                StopNotification();
+                do_chat();
+            }
+        });
+    } else if (state == kDeviceStateSpeaking) {
+        Schedule([this]() { AbortSpeaking(kAbortReasonNone); });
+    } else if (state == kDeviceStateListening) {
+        Schedule([this]() {
+            if (protocol_) {
+                protocol_->CloseAudioChannel();
+            }
+        });
+    }
+}
+
 bool Application::CanEnterSleepMode() {
     if (GetDeviceState() != kDeviceStateIdle) {
         return false;
@@ -1373,4 +1468,12 @@ void Application::ResetProtocol() {
         // Reset protocol
         protocol_.reset();
     });
+}
+
+void Application::AddChatHistory(const std::string& role, const std::string& content) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    chat_history_.push_back({role, content});
+    if (chat_history_.size() > 50) {
+        chat_history_.erase(chat_history_.begin());
+    }
 }

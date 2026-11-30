@@ -932,6 +932,22 @@ def main():
     # 1. Only package wakenet models if USE_ESP_WAKE_WORD=y or USE_AFE_WAKE_WORD=y
     if wake_word_config['use_esp_wake_word'] or wake_word_config['use_afe_wake_word']:
         wakenet_model_paths = get_wakenet_model_paths(wakenet_model_names, args.esp_sr_model_path)
+        if wakenet_model_names and len(wakenet_model_paths) != len(wakenet_model_names):
+            missing_models = sorted(set(wakenet_model_names) - {
+                os.path.basename(path) for path in wakenet_model_paths
+            })
+            print(
+                "Error: WakeNet is enabled, but selected model directories are missing: "
+                + ", ".join(missing_models),
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        if not wakenet_model_paths:
+            print(
+                "Error: WakeNet is enabled, but no WakeNet model is selected in sdkconfig",
+                file=sys.stderr,
+            )
+            sys.exit(1)
     elif wakenet_model_names:
         print(f"  Note: Found wakenet models {wakenet_model_names} but wake word type is not ESP/AFE, skipping")
     

@@ -105,6 +105,18 @@ void Protocol::SendMcpMessage(const std::string& payload) {
     SendText(message);
 }
 
+void Protocol::SendTextQuery(const std::string& text) {
+    // Escape quotes in text if needed, but since we receive it from JSON, we should just assume it's properly escaped or we construct it via cJSON.
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "session_id", session_id_.c_str());
+    cJSON_AddStringToObject(root, "type", "text");
+    cJSON_AddStringToObject(root, "text", text.c_str());
+    char *json_str = cJSON_PrintUnformatted(root);
+    SendText(json_str);
+    free(json_str);
+    cJSON_Delete(root);
+}
+
 bool Protocol::IsTimeout() const {
     const int kTimeoutSeconds = 120;
     auto now = std::chrono::steady_clock::now();

@@ -172,6 +172,14 @@ void OledDisplay::SetChatMessage(const char* role, const char* content) {
     std::string content_str = content;
     std::replace(content_str.begin(), content_str.end(), '\n', ' ');
 
+    if (content != nullptr && content[0] != '\0') {
+        if (strcmp(role, "user") == 0) {
+            content_str = "Bạn: " + content_str;
+        } else if (strcmp(role, "assistant") == 0) {
+            content_str = "XZ: " + content_str;
+        }
+    }
+
     lv_anim_delete(chat_message_label_, nullptr);
     if (content_right_ == nullptr) {
         lv_label_set_text(chat_message_label_, content_str.c_str());
@@ -297,19 +305,10 @@ void OledDisplay::SetupUI_128x64() {
 
     chat_message_label_ = lv_label_create(content_right_);
     lv_label_set_text(chat_message_label_, "");
-    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_LEFT, 0);
     lv_obj_set_width(chat_message_label_, width_ - 32);
     lv_obj_set_style_pad_top(chat_message_label_, 14, 0);
-
-    // Start scrolling subtitle after a delay
-    static lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_delay(&a, 1000);
-    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_obj_set_style_anim(chat_message_label_, &a, LV_PART_MAIN);
-    lv_obj_set_style_anim_duration(chat_message_label_, lv_anim_speed_clamped(60, 300, 60000),
-                                   LV_PART_MAIN);
 
     low_battery_popup_ = lv_obj_create(screen);
     lv_obj_set_scrollbar_mode(low_battery_popup_, LV_SCROLLBAR_MODE_OFF);
@@ -403,17 +402,8 @@ void OledDisplay::SetupUI_128x32() {
     chat_message_label_ = lv_label_create(side_bar_);
     lv_obj_set_size(chat_message_label_, width_ - 32, LV_SIZE_CONTENT);
     lv_obj_set_style_pad_left(chat_message_label_, 2, 0);
-    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_WRAP);
     lv_label_set_text(chat_message_label_, "");
-
-    // Start scrolling subtitle after a delay
-    static lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_delay(&a, 1000);
-    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_obj_set_style_anim(chat_message_label_, &a, LV_PART_MAIN);
-    lv_obj_set_style_anim_duration(chat_message_label_, lv_anim_speed_clamped(60, 300, 60000),
-                                   LV_PART_MAIN);
 }
 
 void OledDisplay::CreateAnimatedFace(lv_obj_t* parent) {
@@ -422,24 +412,41 @@ void OledDisplay::CreateAnimatedFace(lv_obj_t* parent) {
     right_eye_ = lv_obj_create(animated_face_);
     left_pupil_ = lv_obj_create(left_eye_);
     right_pupil_ = lv_obj_create(right_eye_);
-    const int eye_size = std::min(36, height_ - 4);
-    const int pupil_size = std::max(6, eye_size / 3);
+    
+    // Create secondary and tertiary pupils for "thinking" state (•••)
+    left_pupil_2_ = lv_obj_create(left_eye_);
+    right_pupil_2_ = lv_obj_create(right_eye_);
+    left_pupil_3_ = lv_obj_create(left_eye_);
+    right_pupil_3_ = lv_obj_create(right_eye_);
+
+    // Apply transitions for smooth morphing
+    static lv_style_transition_dsc_t trans;
+    static const lv_style_prop_t props[] = {LV_STYLE_WIDTH, LV_STYLE_HEIGHT, LV_STYLE_RADIUS, LV_STYLE_TRANSFORM_ANGLE, LV_STYLE_BG_OPA, LV_STYLE_BORDER_WIDTH};
+    lv_style_transition_dsc_init(&trans, props, lv_anim_path_ease_in_out, 150, 0, NULL);
+
+    lv_color_t color_bg = lv_color_white(); // Physical OFF
+    lv_color_t color_eye = lv_color_black(); // Physical ON
+
+    const int eye_w = 30;
+    const int eye_h = 30;
+
     for (auto* eye : {left_eye_, right_eye_}) {
         lv_obj_remove_style_all(eye);
-        lv_obj_set_size(eye, eye_size, eye_size);
-        lv_obj_set_style_radius(eye, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(eye, lv_color_black(), 0);
+        lv_obj_set_size(eye, eye_w, eye_h);
+        lv_obj_set_style_radius(eye, 6, 0);
+        lv_obj_set_style_bg_color(eye, color_eye, 0);
         lv_obj_set_style_bg_opa(eye, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(eye, 0, 0);
+        lv_obj_set_style_transition(eye, &trans, 0);
         lv_obj_add_flag(eye, LV_OBJ_FLAG_HIDDEN);
     }
-    for (auto* pupil : {left_pupil_, right_pupil_}) {
+    
+    for (auto* pupil : {left_pupil_, right_pupil_, left_pupil_2_, right_pupil_2_, left_pupil_3_, right_pupil_3_}) {
         lv_obj_remove_style_all(pupil);
-        lv_obj_set_size(pupil, pupil_size, pupil_size);
-        lv_obj_set_style_radius(pupil, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(pupil, lv_color_white(), 0);
+        lv_obj_set_style_bg_color(pupil, color_bg, 0); // Pupils match background to act as cutouts
         lv_obj_set_style_bg_opa(pupil, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(pupil, 0, 0);
+        lv_obj_add_flag(pupil, LV_OBJ_FLAG_HIDDEN);
     }
 
     if (animated_emotion_) {
@@ -474,6 +481,9 @@ void OledDisplay::UpdateAnimatedFace() {
         return;
     }
 
+    lv_color_t color_bg = lv_color_white(); // Physical OFF (Black)
+    lv_color_t color_eye = lv_color_black(); // Physical ON (Bright)
+
     lv_obj_add_flag(container_, LV_OBJ_FLAG_HIDDEN);
     if (height_ == 64 && status_bar_ != nullptr) {
         lv_obj_add_flag(status_bar_, LV_OBJ_FLAG_HIDDEN);
@@ -481,66 +491,121 @@ void OledDisplay::UpdateAnimatedFace() {
     if (low_battery_popup_ != nullptr) {
         lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
     }
-    lv_obj_set_style_bg_color(animated_face_, lv_color_white(), 0);
+    
+    // Always use color_bg for background
+    lv_obj_set_style_bg_color(animated_face_, color_bg, 0);
     lv_obj_set_style_bg_opa(animated_face_, LV_OPA_COVER, 0);
     lv_obj_add_flag(emotion_label_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(left_eye_, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(right_eye_, LV_OBJ_FLAG_HIDDEN);
 
-    const int eye_size = std::min(36, height_ - 4);
-    uint32_t emotion_interval_ms = blink_interval_ms_;
-    int eye_height = eye_size;
-    int pupil_size = std::max(6, eye_size / 3);
-    int pupil_y = 0;
-    if (current_emotion_ == "sleepy" || current_emotion_ == "sad" ||
-        current_emotion_ == "crying") {
-        eye_height = eye_size * 2 / 3;
-        pupil_y = 4;
-        emotion_interval_ms = blink_interval_ms_ * 3 / 2;
-        if (current_emotion_ == "sleepy") {
-            eye_height = eye_size / 2;
-        }
-    } else if (current_emotion_ == "happy" || current_emotion_ == "excited" ||
-               current_emotion_ == "laughing" || current_emotion_ == "funny" ||
-               current_emotion_ == "loving" || current_emotion_ == "kissy" ||
-               current_emotion_ == "silly" || current_emotion_ == "embarrassed" ||
-               current_emotion_ == "confident" || current_emotion_ == "delicious") {
-        eye_height = eye_size * 5 / 6;
-        pupil_size = std::max(6, eye_size / 4);
-        pupil_y = -2;
-        emotion_interval_ms = blink_interval_ms_ * 2 / 3;
-    } else if (current_emotion_ == "surprised" || current_emotion_ == "shocked") {
-        pupil_size = std::max(10, eye_size / 2);
-        emotion_interval_ms = blink_interval_ms_ * 3 / 4;
-    } else if (current_emotion_ == "angry") {
-        eye_height = eye_size / 2;
-        pupil_y = -1;
-        emotion_interval_ms = blink_interval_ms_ * 5 / 4;
-    } else if (current_emotion_ == "thinking" || current_emotion_ == "confused" ||
-               current_emotion_ == "relaxed" || current_emotion_ == "cool") {
-        pupil_y = -5;
-        emotion_interval_ms = blink_interval_ms_ * 5 / 4;
+    int eye_w = 30;
+    int eye_h = 30;
+    int eye_gap = 26; // Distance between eyes
+    int radius = 6;
+    
+    // Reset pupils
+    for (auto* pupil : {left_pupil_, right_pupil_, left_pupil_2_, right_pupil_2_, left_pupil_3_, right_pupil_3_}) {
+        lv_obj_add_flag(pupil, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(pupil, color_bg, 0);
+        lv_obj_set_style_transform_angle(pupil, 0, 0);
+        lv_obj_set_style_border_width(pupil, 0, 0);
     }
 
-    const int eye_gap = 8;
-    const int visible_height = eyes_closed_ ? 3 : eye_height;
-    lv_obj_set_size(left_eye_, eye_size, visible_height);
-    lv_obj_set_size(right_eye_, eye_size, visible_height);
-    lv_obj_align(left_eye_, LV_ALIGN_CENTER, -(eye_size / 2 + eye_gap / 2) + gaze_offset_x_, 0);
-    lv_obj_align(right_eye_, LV_ALIGN_CENTER, eye_size / 2 + eye_gap / 2 + gaze_offset_x_, 0);
+    uint32_t emotion_interval_ms = blink_interval_ms_;
+    int y_offset = 0;
+
     if (eyes_closed_) {
-        lv_obj_add_flag(left_pupil_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_add_flag(right_pupil_, LV_OBJ_FLAG_HIDDEN);
+        // Sleep/Blink
+        eye_h = 5;
+        radius = 2;
+        y_offset = 12;
     } else {
-        const int pupil_size_limit = std::max(4, eye_height - 4);
-        pupil_size = std::min(pupil_size, pupil_size_limit);
-        lv_obj_set_size(left_pupil_, pupil_size, pupil_size);
-        lv_obj_set_size(right_pupil_, pupil_size, pupil_size);
-        lv_obj_clear_flag(left_pupil_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_clear_flag(right_pupil_, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_align(left_pupil_, LV_ALIGN_CENTER, gaze_offset_x_ / 2, pupil_y);
-        lv_obj_align(right_pupil_, LV_ALIGN_CENTER, gaze_offset_x_ / 2, pupil_y);
+        if (current_emotion_ == "happy" || current_emotion_ == "excited" || current_emotion_ == "laughing") {
+            // Crescent curve (⌒)
+            eye_h = 24;
+            for (auto* pupil : {left_pupil_, right_pupil_}) {
+                lv_obj_clear_flag(pupil, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_size(pupil, 30, 30); 
+                lv_obj_set_style_radius(pupil, LV_RADIUS_CIRCLE, 0);
+                lv_obj_align(pupil, LV_ALIGN_CENTER, 0, 8); // Shift down 8px to cut bottom
+            }
+            for (auto* eye : {left_eye_, right_eye_}) {
+                lv_obj_set_style_radius(eye, LV_RADIUS_CIRCLE, 0); // Make base eye round
+            }
+        } else if (current_emotion_ == "sad" || current_emotion_ == "crying") {
+            // Sad: Outer corners slope down ( \  / )
+            eye_h = 28;
+            for (auto* pupil : {left_pupil_, right_pupil_}) {
+                lv_obj_clear_flag(pupil, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_size(pupil, 100, 100); // Huge mask
+                lv_obj_set_style_radius(pupil, 0, 0);
+            }
+            // Left eye: cut top-left. Mask sits above, pivots at its Bottom-Right, swings down -18.4 deg.
+            lv_obj_align(left_pupil_, LV_ALIGN_TOP_RIGHT, 0, -100);
+            lv_obj_set_style_transform_pivot_x(left_pupil_, 100, 0);
+            lv_obj_set_style_transform_pivot_y(left_pupil_, 100, 0);
+            lv_obj_set_style_transform_angle(left_pupil_, -184, 0); 
+
+            // Right eye: cut top-right. Mask sits above, pivots at its Bottom-Left, swings down +18.4 deg.
+            lv_obj_align(right_pupil_, LV_ALIGN_TOP_LEFT, 0, -100);
+            lv_obj_set_style_transform_pivot_x(right_pupil_, 0, 0);
+            lv_obj_set_style_transform_pivot_y(right_pupil_, 100, 0);
+            lv_obj_set_style_transform_angle(right_pupil_, 184, 0); 
+        } else if (current_emotion_ == "angry") {
+            // Angry: Inner corners slope down ( /  \ )
+            eye_h = 28;
+            for (auto* pupil : {left_pupil_, right_pupil_}) {
+                lv_obj_clear_flag(pupil, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_size(pupil, 100, 100); // Huge mask
+                lv_obj_set_style_radius(pupil, 0, 0);
+            }
+            // Left eye: cut top-right. Mask sits above, pivots at its Bottom-Left, swings down +18.4 deg.
+            lv_obj_align(left_pupil_, LV_ALIGN_TOP_LEFT, 0, -100);
+            lv_obj_set_style_transform_pivot_x(left_pupil_, 0, 0);
+            lv_obj_set_style_transform_pivot_y(left_pupil_, 100, 0);
+            lv_obj_set_style_transform_angle(left_pupil_, 184, 0); 
+            
+            // Right eye: cut top-left. Mask sits above, pivots at its Bottom-Right, swings down -18.4 deg.
+            lv_obj_align(right_pupil_, LV_ALIGN_TOP_RIGHT, 0, -100);
+            lv_obj_set_style_transform_pivot_x(right_pupil_, 100, 0);
+            lv_obj_set_style_transform_pivot_y(right_pupil_, 100, 0);
+            lv_obj_set_style_transform_angle(right_pupil_, -184, 0); 
+        } else if (current_emotion_ == "surprised" || current_emotion_ == "shocked") {
+            eye_h = 34;
+            radius = 9;
+            y_offset = -2;
+        } else if (current_emotion_ == "sleepy") {
+            eye_h = 5;
+            radius = 2;
+            y_offset = 12;
+        } else if (current_emotion_ == "worried") {
+            eye_w = 22;
+            eye_h = 34;
+            radius = 7;
+        } else if (current_emotion_ == "suspicious") {
+            eye_w = 32;
+            eye_h = 18;
+            radius = 6;
+            y_offset = 6;
+        } else if (current_emotion_ == "look_left") {
+            gaze_offset_x_ -= 6;
+        } else if (current_emotion_ == "look_right") {
+            gaze_offset_x_ += 6;
+        }
     }
+
+    // Apply properties with smooth transitions
+    for (auto* eye : {left_eye_, right_eye_}) {
+        lv_obj_set_style_bg_opa(eye, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(eye, 0, 0);
+        lv_obj_set_style_bg_color(eye, color_eye, 0);
+        lv_obj_set_size(eye, eye_w, eye_h);
+        lv_obj_set_style_radius(eye, radius, 0);
+    }
+    
+    lv_obj_align(left_eye_, LV_ALIGN_CENTER, -(eye_w / 2 + eye_gap / 2) + gaze_offset_x_, y_offset);
+    lv_obj_align(right_eye_, LV_ALIGN_CENTER, eye_w / 2 + eye_gap / 2 + gaze_offset_x_, y_offset);
 
     if (emotion_timer_ != nullptr && !eyes_closed_) {
         lv_timer_set_period(emotion_timer_, emotion_interval_ms);
@@ -552,19 +617,20 @@ void OledDisplay::EmotionTimerCallback(lv_timer_t* timer) {
     display->eyes_closed_ = !display->eyes_closed_;
     if (!display->eyes_closed_) {
         const bool gaze_animation = display->current_emotion_ == "neutral" ||
-                                    display->current_emotion_ == "confused" ||
                                     display->current_emotion_ == "thinking";
         if (gaze_animation) {
             display->gaze_offset_x_ = display->gaze_offset_x_ == 0
-                                          ? -5
-                                          : (display->gaze_offset_x_ == -5 ? 5 : 0);
+                                          ? -4
+                                          : (display->gaze_offset_x_ == -4 ? 4 : 0);
         } else {
             display->gaze_offset_x_ = 0;
         }
     }
     display->UpdateAnimatedFace();
     if (display->eyes_closed_) {
-        lv_timer_set_period(timer, 120);
+        // One eye closed for blink/wink?
+        // Let's just blink both eyes for 150ms
+        lv_timer_set_period(timer, 150);
     }
 }
 

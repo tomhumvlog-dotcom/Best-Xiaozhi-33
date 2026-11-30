@@ -12,6 +12,7 @@
 #include "settings.h"
 
 #include <esp_log.h>
+#include <esp_random.h>
 #include <esp_netif_sntp.h>
 #include <driver/gpio.h>
 #include <driver/i2c_master.h>
@@ -20,6 +21,9 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
+#include <esp_http_client.h>
+#include <esp_crt_bundle.h>
+#include <cJSON.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -47,8 +51,9 @@ private:
     QueueHandle_t motor_command_queue_ = nullptr;
     std::mutex schedule_mutex_;
     bool time_sync_started_ = false;
+    bool is_animated_mode_ = false;
 
-    enum class MotorAction : uint8_t { Stop, Forward, Backward, TurnAround };
+    enum class MotorAction : uint8_t { Stop, Forward, Backward, TurnAround, TurnLeft, TurnRight, Wiggle };
 
     struct MotorCommand {
         MotorAction action;
@@ -72,10 +77,22 @@ private:
     }
 
     void InitializeSsd1306Display() {
+        uint8_t display_address = 0x3C;
+        if (i2c_master_probe(display_i2c_bus_, display_address, pdMS_TO_TICKS(100)) != ESP_OK) {
+            if (i2c_master_probe(display_i2c_bus_, 0x3D, pdMS_TO_TICKS(100)) == ESP_OK) {
+                display_address = 0x3D;
+            } else {
+                ESP_LOGE(TAG, "No OLED found at I2C addresses 0x3C or 0x3D on SDA=%d SCL=%d",
+                         DISPLAY_SDA_PIN, DISPLAY_SCL_PIN);
+                display_ = new NoDisplay();
+                return;
+            }
+        }
+
         // SSD1306 config
         esp_lcd_panel_io_i2c_config_t io_config = {
-            .dev_addr = 0x3C,
-            .scl_speed_hz = 400 * 1000,
+            .dev_addr = display_address,
+            .scl_speed_hz = 100 * 1000,
             .control_phase_bytes = 1,
             .dc_bit_offset = 6,
             .lcd_cmd_bits = 8,
@@ -132,11 +149,8 @@ private:
             }
             app.ToggleChatState();
         });
-        touch_button_.OnPressDown([this]() {
-            Application::GetInstance().StartListening();
-        });
-        touch_button_.OnPressUp([this]() {
-            Application::GetInstance().StopListening();
+        touch_button_.OnClick([this]() {
+            Application::GetInstance().ToggleChatState();
         });
 
         volume_up_button_.OnClick([this]() {
@@ -274,6 +288,20 @@ private:
         return std::string("Schedule item not found");
     }
 
+    static std::string UrlEncode(const std::string &value) {
+        std::string escaped;
+        for (char c : value) {
+            if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+                escaped += c;
+            } else {
+                char buf[4];
+                snprintf(buf, sizeof(buf), "%%%02X", (unsigned char)c);
+                escaped += buf;
+            }
+        }
+        return escaped;
+    }
+
     void CheckScheduleReminders() {
         std::lock_guard<std::mutex> lock(schedule_mutex_);
         const time_t now = std::time(nullptr);
@@ -351,14 +379,47 @@ private:
             }
 
             if (due) {
-                std::string notification = std::string("Đến giờ: ") + title_value->valuestring;
+                std::string title = title_value->valuestring;
+                std::string notification = std::string("Đến giờ: ") + title;
+                
                 Application::GetInstance().Schedule([notification = std::move(notification)]() {
-                    auto& app = Application::GetInstance();
+
                     auto* display = Board::GetInstance().GetDisplay();
                     if (display != nullptr) {
                         display->ShowNotification(notification, 10000);
                     }
-                    app.PlaySound(Lang::Sounds::OGG_EXCLAMATION);
+                    
+                    BaseType_t result = xTaskCreate(
+                        [](void*) {
+                            constexpr AudioTone melody[] = {
+                                // ===== MOTIF MO DAU =====
+                                {659, 280}, {0, 42}, {622, 280}, {0, 42}, {659, 280}, {0, 42}, {622, 280}, {0, 42}, {659, 280}, {0, 42},
+                                {494, 350}, {0, 52}, {587, 350}, {0, 52}, {523, 350}, {0, 52}, {440, 600}, {0, 90},
+                                {0, 250},
+
+                                // ===== LAP MOTIF =====
+                                {659, 280}, {0, 42}, {622, 280}, {0, 42}, {659, 280}, {0, 42}, {622, 280}, {0, 42}, {659, 280}, {0, 42},
+                                {494, 350}, {0, 52}, {587, 350}, {0, 52}, {523, 350}, {0, 52}, {440, 600}, {0, 90},
+                                {0, 250},
+
+                                // ===== BIEN TAU =====
+                                {659, 250}, {0, 37}, {698, 250}, {0, 37}, {784, 300}, {0, 45}, {880, 450}, {0, 67},
+                                {784, 250}, {0, 37}, {698, 250}, {0, 37}, {659, 450}, {0, 67},
+                                {0, 150},
+                                {659, 250}, {0, 37}, {622, 250}, {0, 37}, {659, 250}, {0, 37}, {622, 250}, {0, 37},
+                                {494, 350}, {0, 52}, {587, 350}, {0, 52}, {523, 350}, {0, 52}, {440, 700}, {0, 105},
+                                {0, 300},
+
+                                // ===== KET =====
+                                {659, 300}, {0, 45}, {784, 300}, {0, 45}, {880, 500}, {0, 75},
+                                {659, 300}, {0, 45}, {523, 300}, {0, 45}, {440, 900}, {0, 135}
+                            };
+                            std::vector<AudioTone> tones(
+                                melody, melody + sizeof(melody) / sizeof(melody[0]));
+                            Application::GetInstance().GetAudioService().PlayToneSequence(tones);
+                            vTaskDelete(nullptr);
+                        },
+                        "schedule_alarm", 4096, nullptr, 2, nullptr);
                 });
             }
         }
@@ -442,6 +503,7 @@ private:
                                               properties["interval_ms"].value<int>())) {
                     return std::string("Invalid mode; use default or animated");
                 }
+                is_animated_mode_ = (mode == "animated");
                 return true;
             });
 
@@ -470,17 +532,100 @@ private:
                 return QueueMotorCommand(MotorAction::TurnAround,
                                          properties["duration_ms"].value<int>());
             });
+        mcp_server.AddTool(
+            "self.chassis.turn_left",
+            "Turn left (quay trái, ngó sang trái).",
+            PropertyList({Property("duration_ms", kPropertyTypeInteger, 500, 100, 10000)}),
+            [this](const PropertyList& properties) -> ReturnValue {
+                return QueueMotorCommand(MotorAction::TurnLeft,
+                                         properties["duration_ms"].value<int>());
+            });
+        mcp_server.AddTool(
+            "self.chassis.turn_right",
+            "Turn right (quay phải, ngó sang phải).",
+            PropertyList({Property("duration_ms", kPropertyTypeInteger, 500, 100, 10000)}),
+            [this](const PropertyList& properties) -> ReturnValue {
+                return QueueMotorCommand(MotorAction::TurnRight,
+                                         properties["duration_ms"].value<int>());
+            });
+        mcp_server.AddTool(
+            "self.chassis.wiggle",
+            "Wiggle/shake left and right to show excitement (lắc lắc ngó nghiêng xe qua lại liên tục để thể hiện sự sinh động/vui vẻ).",
+            PropertyList({Property("duration_ms", kPropertyTypeInteger, 2000, 500, 10000)}),
+            [this](const PropertyList& properties) -> ReturnValue {
+                return QueueMotorCommand(MotorAction::Wiggle,
+                                         properties["duration_ms"].value<int>());
+            });
         mcp_server.AddTool("self.chassis.stop", "Stop both wheels immediately (dừng bánh xe).", PropertyList(),
                            [this](const PropertyList&) -> ReturnValue {
                                return QueueMotorCommand(MotorAction::Stop, 0);
                            });
+
+        mcp_server.AddTool(
+            "self.music.list",
+            "Get the list of available music (.ogg) files from the user's Github repository (tomhumvlog-dotcom/xiaozhi-music).",
+            PropertyList(),
+            [this](const PropertyList&) -> ReturnValue {
+                esp_http_client_config_t config = {
+                    .url = "https://api.github.com/repos/tomhumvlog-dotcom/xiaozhi-music/git/trees/main?recursive=1",
+                    .cert_pem = nullptr,
+                    .crt_bundle_attach = esp_crt_bundle_attach,
+                };
+                esp_http_client_handle_t client = esp_http_client_init(&config);
+                if (!client) return std::string("Failed to init HTTP client");
+                esp_http_client_set_header(client, "User-Agent", "XiaoZhi-ESP32");
+                
+                esp_err_t err = esp_http_client_open(client, 0);
+                if (err != ESP_OK) {
+                    esp_http_client_cleanup(client);
+                    return std::string("Failed to open HTTP connection");
+                }
+                esp_http_client_fetch_headers(client);
+                std::string response;
+                char buffer[512];
+                int read_len;
+                while ((read_len = esp_http_client_read(client, buffer, sizeof(buffer))) > 0) {
+                    response.append(buffer, read_len);
+                }
+                esp_http_client_cleanup(client);
+                
+                cJSON* root = cJSON_Parse(response.c_str());
+                if (!root) return std::string("Failed to parse Github JSON");
+                cJSON* tree = cJSON_GetObjectItem(root, "tree");
+                std::string songs = "Available songs:\n";
+                if (cJSON_IsArray(tree)) {
+                    cJSON* item;
+                    cJSON_ArrayForEach(item, tree) {
+                        cJSON* path = cJSON_GetObjectItem(item, "path");
+                        if (cJSON_IsString(path) && (strstr(path->valuestring, ".ogg") || strstr(path->valuestring, ".opus"))) {
+                            songs += std::string("- ") + path->valuestring + "\n";
+                        }
+                    }
+                }
+                cJSON_Delete(root);
+                return songs;
+            });
+
+        mcp_server.AddTool(
+            "self.music.play",
+            "Play a specific OGG music file from the user's Github repository (tomhumvlog-dotcom/xiaozhi-music).",
+            PropertyList({Property("filename", kPropertyTypeString, "Filename exactly as returned by self.music.list, e.g. noi_nay_co_anh.ogg")}),
+            [this](const PropertyList& properties) -> ReturnValue {
+                std::string filename = properties["filename"].value<std::string>();
+                std::string url = "https://raw.githubusercontent.com/tomhumvlog-dotcom/xiaozhi-music/main/" + filename;
+                Application::GetInstance().StartNotification(url, {});
+                return true;
+            });
     }
 
     bool QueueMotorCommand(MotorAction action, int duration_ms) {
         if (motor_command_queue_ == nullptr) {
+            ESP_LOGE(TAG, "QueueMotorCommand failed: queue is null");
             return false;
         }
 
+        ESP_LOGI(TAG, "QueueMotorCommand action=%d duration_ms=%d", static_cast<int>(action),
+                 duration_ms);
         MotorCommand command = {action, static_cast<uint32_t>(duration_ms)};
         return xQueueOverwrite(motor_command_queue_, &command) == pdPASS;
     }
@@ -492,40 +637,166 @@ private:
         gpio_set_level(MOTOR_M2_IN2_GPIO, m2_in2);
     }
 
+    static void SetTurnSignals(int left, int right) {
+        gpio_set_level(TURN_SIGNAL_LEFT_GPIO, left);
+        gpio_set_level(TURN_SIGNAL_RIGHT_GPIO, right);
+    }
+
+    static bool IsLeftTurnAction(MotorAction action) {
+        return action == MotorAction::TurnLeft || action == MotorAction::TurnAround;
+    }
+
     static void MotorControlTask(void* arg) {
+        constexpr TickType_t kBlinkIntervalTicks = pdMS_TO_TICKS(200);
         auto* board = static_cast<CompactWifiBoard*>(arg);
         MotorAction current_action = MotorAction::Stop;
         TickType_t deadline = 0;
+        bool wiggle_state = false;
+        bool turn_signal_on = false;
+        TickType_t next_wiggle_toggle = 0;
+        TickType_t next_blink_toggle = 0;
+        TickType_t next_random_wiggle = xTaskGetTickCount() + pdMS_TO_TICKS(5000 + (esp_random() % 15000));
+        int last_gaze = 0;
 
         while (true) {
             MotorCommand command;
-            TickType_t wait_ticks = portMAX_DELAY;
+            TickType_t now = xTaskGetTickCount();
+            
+            // Default wait is 100ms so we can poll gaze changes
+            TickType_t wait_ticks = pdMS_TO_TICKS(100);
+            
             if (current_action != MotorAction::Stop) {
-                TickType_t remaining = deadline - xTaskGetTickCount();
-                wait_ticks = (remaining < (portMAX_DELAY / 2)) ? remaining : 0;
+                if (current_action == MotorAction::Wiggle) {
+                    TickType_t earliest = (deadline < next_wiggle_toggle) ? deadline : next_wiggle_toggle;
+                    wait_ticks = (earliest > now) ? (earliest - now) : 0;
+                } else if (IsLeftTurnAction(current_action) || current_action == MotorAction::TurnRight) {
+                    TickType_t earliest = (deadline < next_blink_toggle) ? deadline : next_blink_toggle;
+                    wait_ticks = (earliest > now) ? (earliest - now) : 0;
+                } else {
+                    wait_ticks = (deadline > now) ? (deadline - now) : 0;
+                }
+            }
+            
+            // Limit wait to 100ms for polling gaze
+            if (wait_ticks > pdMS_TO_TICKS(100)) {
+                wait_ticks = pdMS_TO_TICKS(100);
             }
 
             if (xQueueReceive(board->motor_command_queue_, &command, wait_ticks) == pdPASS) {
                 current_action = command.action;
-                switch (current_action) {
-                    case MotorAction::Forward:
-                        SetMotorInputs(1, 0, 1, 0);
-                        break;
-                    case MotorAction::Backward:
-                        SetMotorInputs(0, 1, 0, 1);
-                        break;
-                    case MotorAction::TurnAround:
-                        SetMotorInputs(1, 0, 0, 1);
-                        break;
-                    case MotorAction::Stop:
-                    default:
-                        SetMotorInputs(0, 0, 0, 0);
-                        break;
+                now = xTaskGetTickCount();
+                deadline = now + pdMS_TO_TICKS(command.duration_ms);
+                next_random_wiggle = now + pdMS_TO_TICKS(command.duration_ms) + pdMS_TO_TICKS(5000 + (esp_random() % 15000));
+                ESP_LOGI(TAG, "MotorControlTask exec action=%d duration_ms=%lu",
+                         static_cast<int>(current_action),
+                         static_cast<unsigned long>(command.duration_ms));
+                if (current_action == MotorAction::Wiggle) {
+                    wiggle_state = false;
+                    next_wiggle_toggle = now + pdMS_TO_TICKS(150);
+                    SetMotorInputs(1, 0, 0, 1);
+                    SetTurnSignals(1, 0);
+                } else {
+                    switch (current_action) {
+                        case MotorAction::Forward:
+                            SetMotorInputs(0, 1, 0, 1);
+                            turn_signal_on = false;
+                            SetTurnSignals(0, 0);
+                            break;
+                        case MotorAction::Backward:
+                            SetMotorInputs(1, 0, 1, 0);
+                            turn_signal_on = false;
+                            SetTurnSignals(0, 0);
+                            break;
+                        case MotorAction::TurnAround:
+                        case MotorAction::TurnLeft:
+                            SetMotorInputs(1, 0, 0, 1);
+                            turn_signal_on = true;
+                            next_blink_toggle = now + kBlinkIntervalTicks;
+                            SetTurnSignals(1, 0);
+                            break;
+                        case MotorAction::TurnRight:
+                            SetMotorInputs(0, 1, 1, 0);
+                            turn_signal_on = true;
+                            next_blink_toggle = now + kBlinkIntervalTicks;
+                            SetTurnSignals(0, 1);
+                            break;
+                        case MotorAction::Stop:
+                        default:
+                            SetMotorInputs(0, 0, 0, 0);
+                            turn_signal_on = false;
+                            SetTurnSignals(0, 0);
+                            break;
+                    }
                 }
-                deadline = xTaskGetTickCount() + pdMS_TO_TICKS(command.duration_ms);
             } else if (current_action != MotorAction::Stop) {
-                current_action = MotorAction::Stop;
-                SetMotorInputs(0, 0, 0, 0);
+                now = xTaskGetTickCount();
+                if (now >= deadline) {
+                    current_action = MotorAction::Stop;
+                    SetMotorInputs(0, 0, 0, 0);
+                    turn_signal_on = false;
+                    SetTurnSignals(0, 0);
+                    next_random_wiggle = now + pdMS_TO_TICKS(5000 + (esp_random() % 15000));
+                } else if (current_action == MotorAction::Wiggle && now >= next_wiggle_toggle) {
+                    wiggle_state = !wiggle_state;
+                    next_wiggle_toggle = now + pdMS_TO_TICKS(150);
+                    if (wiggle_state) {
+                        SetMotorInputs(0, 1, 1, 0);
+                        SetTurnSignals(0, 1);
+                    } else {
+                        SetMotorInputs(1, 0, 0, 1);
+                        SetTurnSignals(1, 0);
+                    }
+                } else if ((IsLeftTurnAction(current_action) || current_action == MotorAction::TurnRight) &&
+                           now >= next_blink_toggle) {
+                    turn_signal_on = !turn_signal_on;
+                    next_blink_toggle = now + kBlinkIntervalTicks;
+                    if (current_action == MotorAction::TurnRight) {
+                        SetTurnSignals(0, turn_signal_on ? 1 : 0);
+                    } else {
+                        SetTurnSignals(turn_signal_on ? 1 : 0, 0);
+                    }
+                }
+            } else if (Application::GetInstance().GetDeviceState() == kDeviceStateIdle) {
+                // Poll gaze offset only when an OLED display is active
+                auto* base_display = board->GetDisplay();
+                if (base_display != nullptr && base_display->IsMonochrome()) {
+                    auto* display = static_cast<OledDisplay*>(base_display);
+                    int current_gaze = display->GetGazeOffsetX();
+                    if (current_gaze != last_gaze) {
+                        last_gaze = current_gaze;
+                        if (current_gaze < 0) {
+                            // Look left -> Turn Left briefly
+                            current_action = MotorAction::TurnLeft;
+                            now = xTaskGetTickCount();
+                            deadline = now + pdMS_TO_TICKS(150);
+                            turn_signal_on = true;
+                            next_blink_toggle = now + kBlinkIntervalTicks;
+                            SetMotorInputs(1, 0, 0, 1);
+                            SetTurnSignals(1, 0);
+                        } else if (current_gaze > 0) {
+                            // Look right -> Turn Right briefly
+                            current_action = MotorAction::TurnRight;
+                            now = xTaskGetTickCount();
+                            deadline = now + pdMS_TO_TICKS(150);
+                            turn_signal_on = true;
+                            next_blink_toggle = now + kBlinkIntervalTicks;
+                            SetMotorInputs(0, 1, 1, 0);
+                            SetTurnSignals(0, 1);
+                        }
+                    }
+                }
+
+                now = xTaskGetTickCount();
+                if (now >= next_random_wiggle && current_action == MotorAction::Stop) {
+                    current_action = MotorAction::Wiggle;
+                    deadline = now + pdMS_TO_TICKS(1000); // Wiggle for 1 second
+                    wiggle_state = false;
+                    next_wiggle_toggle = now + pdMS_TO_TICKS(150);
+                    SetMotorInputs(1, 0, 0, 1);
+                    SetTurnSignals(1, 0);
+                }
+            } else {
+                next_random_wiggle = xTaskGetTickCount() + pdMS_TO_TICKS(5000 + (esp_random() % 15000));
             }
         }
     }
@@ -533,7 +804,8 @@ private:
     void InitializeMotors() {
         gpio_config_t motor_gpio_config = {
             .pin_bit_mask = (1ULL << MOTOR_M1_IN1_GPIO) | (1ULL << MOTOR_M1_IN2_GPIO) |
-                            (1ULL << MOTOR_M2_IN1_GPIO) | (1ULL << MOTOR_M2_IN2_GPIO),
+                            (1ULL << MOTOR_M2_IN1_GPIO) | (1ULL << MOTOR_M2_IN2_GPIO) |
+                            (1ULL << TURN_SIGNAL_LEFT_GPIO) | (1ULL << TURN_SIGNAL_RIGHT_GPIO),
             .mode = GPIO_MODE_OUTPUT,
             .pull_up_en = GPIO_PULLUP_DISABLE,
             .pull_down_en = GPIO_PULLDOWN_DISABLE,
@@ -541,6 +813,7 @@ private:
         };
         ESP_ERROR_CHECK(gpio_config(&motor_gpio_config));
         SetMotorInputs(0, 0, 0, 0);
+        SetTurnSignals(0, 0);
 
         motor_command_queue_ = xQueueCreate(1, sizeof(MotorCommand));
         if (motor_command_queue_ == nullptr) {
@@ -549,9 +822,13 @@ private:
         }
 
         BaseType_t result =
-            xTaskCreate(MotorControlTask, "motor_control", 2048, this, 3, nullptr);
+            xTaskCreate(MotorControlTask, "motor_control", 4096, this, 3, nullptr);
         if (result != pdPASS) {
             ESP_LOGE(TAG, "Failed to start motor control task");
+        } else {
+            ESP_LOGI(TAG, "Motors initialized on GPIOs %d,%d,%d,%d (turn signals %d,%d)",
+                     MOTOR_M1_IN1_GPIO, MOTOR_M1_IN2_GPIO, MOTOR_M2_IN1_GPIO, MOTOR_M2_IN2_GPIO,
+                     TURN_SIGNAL_LEFT_GPIO, TURN_SIGNAL_RIGHT_GPIO);
         }
     }
 
@@ -571,7 +848,7 @@ public:
 
     CompactWifiBoard() :
         boot_button_(BOOT_BUTTON_GPIO),
-        touch_button_(TOUCH_BUTTON_GPIO),
+        touch_button_(TOUCH_BUTTON_GPIO, true), // TTP223 default is active high
         volume_up_button_(VOLUME_UP_BUTTON_GPIO),
         volume_down_button_(VOLUME_DOWN_BUTTON_GPIO) {
         InitializeDisplayI2c();
@@ -600,6 +877,34 @@ public:
 
     virtual Display* GetDisplay() override {
         return display_;
+    }
+
+    virtual bool ControlChassis(const std::string& action, int duration_ms) override {
+        if (action == "stop") {
+            return QueueMotorCommand(MotorAction::Stop, 0);
+        }
+        int clamped_ms = duration_ms;
+        if (clamped_ms < 100) clamped_ms = 100;
+        if (clamped_ms > 10000) clamped_ms = 10000;
+
+        if (action == "forward") {
+            return QueueMotorCommand(MotorAction::Forward, clamped_ms);
+        } else if (action == "backward") {
+            return QueueMotorCommand(MotorAction::Backward, clamped_ms);
+        } else if (action == "left") {
+            return QueueMotorCommand(MotorAction::TurnLeft, clamped_ms);
+        } else if (action == "right") {
+            return QueueMotorCommand(MotorAction::TurnRight, clamped_ms);
+        } else if (action == "wiggle") {
+            return QueueMotorCommand(MotorAction::Wiggle, clamped_ms);
+        }
+        return false;
+    }
+
+    virtual bool ControlLight(bool on) override {
+        gpio_set_level(LAMP_GPIO, on ? 1 : 0);
+        ESP_LOGI(TAG, "ControlLight: %s", on ? "ON" : "OFF");
+        return true;
     }
 };
 

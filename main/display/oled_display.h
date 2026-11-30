@@ -27,6 +27,10 @@ private:
     lv_obj_t* right_eye_ = nullptr;
     lv_obj_t* left_pupil_ = nullptr;
     lv_obj_t* right_pupil_ = nullptr;
+    lv_obj_t* left_pupil_2_ = nullptr;
+    lv_obj_t* right_pupil_2_ = nullptr;
+    lv_obj_t* left_pupil_3_ = nullptr;
+    lv_obj_t* right_pupil_3_ = nullptr;
     lv_obj_t* chat_message_label_ = nullptr;
     lv_timer_t* emotion_timer_ = nullptr;
     std::string current_emotion_ = "neutral";
@@ -52,6 +56,8 @@ public:
     OledDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel, int width,
                 int height, bool mirror_x, bool mirror_y);
     ~OledDisplay();
+
+    int GetGazeOffsetX() const { return gaze_offset_x_; }
 
     virtual void SetupUI() override;
     virtual void SetChatMessage(const char* role, const char* content) override;

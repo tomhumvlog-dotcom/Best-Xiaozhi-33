@@ -65,4 +65,8 @@
 // Calibrate this duration so the chassis turns approximately 360 degrees.
 #define MOTOR_TURN_360_DURATION_MS 1000
 
+// Turn signal LEDs (left and right).
+#define TURN_SIGNAL_LEFT_GPIO  GPIO_NUM_12
+#define TURN_SIGNAL_RIGHT_GPIO GPIO_NUM_13
+
 #endif // _BOARD_CONFIG_H_

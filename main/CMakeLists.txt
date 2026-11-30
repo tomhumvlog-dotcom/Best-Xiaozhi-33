@@ -34,6 +34,7 @@ set(SOURCES "audio/audio_codec.cc"
             "protocols/mqtt_protocol.cc"
             "protocols/websocket_protocol.cc"
             "mcp_server.cc"
+            "web_server.cc"
             "system_info.cc"
             "application.cc"
             "ota.cc"
@@ -1096,6 +1097,7 @@ idf_component_register(SRCS ${SOURCES}
                         esp_pm
                         esp_psram
                         esp_netif
+                        esp_http_client
                         esp_eth
                         esp_driver_gpio
                         esp_driver_uart
@@ -1284,6 +1286,13 @@ function(build_default_assets_bin)
         "${SDKCONFIG}"
         "${PROJECT_DIR}/scripts/build_default_assets.py"
     )
+    if(ESP_SR_MODEL_PATH)
+        file(GLOB_RECURSE ESP_SR_MODEL_FILES CONFIGURE_DEPENDS
+            "${ESP_SR_MODEL_PATH}/wakenet_model/*"
+            "${ESP_SR_MODEL_PATH}/multinet_model/*"
+        )
+        list(APPEND DEFAULT_ASSETS_DEPENDENCIES ${ESP_SR_MODEL_FILES})
+    endif()
 
     # Prepare arguments for build script
     set(BUILD_ARGS

@@ -1,0 +1,1096 @@
+#include "web_server.h"
+#include "application.h"
+#include "assets/lang_config.h"
+#include "board.h"
+#include "audio_codec.h"
+#include "display.h"
+#include "audio_service.h"
+#include <esp_log.h>
+#include <esp_system.h>
+#include <esp_timer.h>
+#include <cJSON.h>
+#include <esp_netif.h>
+#include "settings.h"
+#include "ssid_manager.h"
+#include "display/oled_display.h"
+#include <esp_wifi.h>
+static const char* TAG = "WebServer";
+
+static const char* INDEX_HTML = R"rawliteral(
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bảng điều khiển Robot Xiaozhi</title>
+    
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Inter', 'sans-serif'], },
+                    colors: {
+                        brand: { 50: '#ecfeff', 100: '#cffafe', 400: '#22d3ee', 500: '#06b6d4', 600: '#0891b2', 900: '#164e63', }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #111827; }
+        ::-webkit-scrollbar-thumb { background: #374151; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #4B5563; }
+        @keyframes slideInRight { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+        @keyframes fadeOut { from { opacity: 1; } to { opacity: 0; } }
+        .toast-enter { animation: slideInRight 0.3s ease-out forwards; }
+        .toast-exit { animation: fadeOut 0.3s ease-out forwards; }
+        .animate-fade-in { animation: fadeIn 0.3s ease-in-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body class="bg-gray-950 text-gray-200 font-sans h-screen flex overflow-hidden">
+
+    <div id="mobile-overlay" class="fixed inset-0 bg-black bg-opacity-50 z-20 hidden md:hidden transition-opacity" onclick="toggleSidebar()"></div>
+
+    <aside id="sidebar" class="bg-gray-900 border-r border-gray-800 w-64 flex-shrink-0 fixed md:relative z-30 h-full transition-transform transform -translate-x-full md:translate-x-0 duration-300 flex flex-col">
+        <div class="h-16 flex items-center px-6 border-b border-gray-800">
+            <i class="fa-solid fa-robot text-brand-400 text-2xl mr-3"></i>
+            <span class="text-white font-bold text-lg tracking-wider">XIAOZHI<span class="text-brand-400"> OS</span></span>
+            <button class="ml-auto text-gray-400 md:hidden hover:text-white" onclick="toggleSidebar()"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+
+        <nav class="flex-1 overflow-y-auto py-4">
+            <ul class="space-y-1 px-3">
+                <li><button class="nav-btn w-full flex items-center px-3 py-2.5 rounded-lg text-brand-400 bg-brand-900/30 transition-colors" data-target="view-dashboard"><i class="fa-solid fa-chart-pie w-6 text-center mr-2"></i><span class="font-medium text-sm">Tổng quan</span></button></li>
+                <li><button class="nav-btn w-full flex items-center px-3 py-2.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors" data-target="view-network"><i class="fa-solid fa-wifi w-6 text-center mr-2"></i><span class="font-medium text-sm">Mạng Wi-Fi</span></button></li>
+                <li><button class="nav-btn w-full flex items-center px-3 py-2.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors" data-target="view-voice"><i class="fa-solid fa-volume-high w-6 text-center mr-2"></i><span class="font-medium text-sm">Âm thanh</span></button></li>
+                <li><button class="nav-btn w-full flex items-center px-3 py-2.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors" data-target="view-schedule"><i class="fa-solid fa-calendar-check w-6 text-center mr-2"></i><span class="font-medium text-sm">Lịch biểu</span></button></li>
+                <li><button class="nav-btn w-full flex items-center px-3 py-2.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors" data-target="view-system"><i class="fa-solid fa-microchip w-6 text-center mr-2"></i><span class="font-medium text-sm">Hệ thống</span></button></li>
+            </ul>
+        </nav>
+    </aside>
+
+    <main class="flex-1 flex flex-col min-w-0 overflow-hidden relative">
+        <header class="h-16 flex items-center justify-between px-6 bg-gray-900 border-b border-gray-800 z-10">
+            <div class="flex items-center">
+                <button class="mr-4 text-gray-400 hover:text-white md:hidden" onclick="toggleSidebar()"><i class="fa-solid fa-bars text-xl"></i></button>
+                <h1 id="page-title" class="text-lg font-semibold text-white">Tổng quan</h1>
+            </div>
+            <div class="flex items-center space-x-4">
+                <div class="flex items-center text-sm text-green-400 bg-green-400/10 px-3 py-1.5 rounded-full border border-green-500/20">
+                    <span class="w-2 h-2 rounded-full bg-green-400 mr-2 animate-pulse"></span> Đã kết nối
+                </div>
+            </div>
+        </header>
+
+        <div class="flex-1 overflow-y-auto p-4 md:p-6 lg:p-8">
+            <div class="max-w-5xl mx-auto">
+
+                <!-- Dashboard -->
+                <div id="view-dashboard" class="view-section block animate-fade-in">
+                    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+                        <div class="bg-gray-900 border border-gray-800 rounded-xl p-5 shadow-lg relative overflow-hidden">
+                            <h3 class="text-gray-400 text-sm font-medium mb-1">Trạng thái</h3>
+                            <span id="status-text" class="text-xl font-bold text-white">Đang tải...</span>
+                        </div>
+                        <div class="bg-gray-900 border border-gray-800 rounded-xl p-5 shadow-lg relative overflow-hidden">
+                            <h3 class="text-gray-400 text-sm font-medium mb-1">Dung lượng Pin</h3>
+                            <span id="battery-text" class="text-2xl font-bold text-white">--%</span>
+                            <div class="w-full bg-gray-700 rounded-full h-1.5 mt-4"><div id="battery-bar" class="bg-brand-500 h-1.5 rounded-full" style="width: 0%"></div></div>
+                        </div>
+                        <div class="bg-gray-900 border border-gray-800 rounded-xl p-5 shadow-lg relative overflow-hidden">
+                            <h3 class="text-gray-400 text-sm font-medium mb-1">Địa chỉ IP</h3>
+                            <span id="ip-text" class="text-xl font-bold text-white font-mono">...</span>
+                        </div>
+                        <div class="bg-gray-900 border border-gray-800 rounded-xl p-5 shadow-lg relative overflow-hidden">
+                            <h3 class="text-gray-400 text-sm font-medium mb-1">Thời gian hoạt động</h3>
+                            <span id="uptime-text" class="text-2xl font-bold text-white">--h --m</span>
+                        </div>
+                    </div>
+                    
+                    <div class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-lg mt-6">
+                        <h2 class="text-lg font-medium text-white mb-4">Lịch sử trò chuyện</h2>
+                        <div id="chat-history" class="bg-gray-800 border border-gray-700 rounded-lg p-4 h-64 overflow-y-auto flex flex-col space-y-3">
+                            <div class="text-gray-500 text-center text-sm">Chưa có tin nhắn</div>
+                        </div>
+                    </div>
+
+                    <div class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-lg mt-6">
+                        <h2 class="text-lg font-medium text-white mb-4">Hành động nhanh</h2>
+                        <div class="grid grid-cols-2 md:grid-cols-6 gap-4">
+                            <button onclick="toggleChat()" class="bg-brand-600/20 text-brand-400 border border-brand-500/30 hover:bg-brand-600/30 font-medium py-3 px-4 rounded-lg flex flex-col items-center">
+                                <i class="fa-solid fa-microphone text-2xl mb-2"></i> Đánh thức
+                            </button>
+                            <button onclick="playAudioPrompt()" class="bg-purple-600/20 text-purple-400 border border-purple-500/30 hover:bg-purple-600/30 font-medium py-3 px-4 rounded-lg flex flex-col items-center">
+                                <i class="fa-solid fa-music text-2xl mb-2"></i> Phát nhạc
+                            </button>
+                            <button onclick="setDisplayMode('animated')" class="bg-blue-600/20 text-blue-400 border border-blue-500/30 hover:bg-blue-600/30 font-medium py-3 px-4 rounded-lg flex flex-col items-center">
+                                <i class="fa-solid fa-eye text-2xl mb-2"></i> Sinh động
+                            </button>
+                            <button onclick="setDisplayMode('default')" class="bg-gray-600/20 text-gray-400 border border-gray-500/30 hover:bg-gray-600/30 font-medium py-3 px-4 rounded-lg flex flex-col items-center">
+                                <i class="fa-solid fa-image text-2xl mb-2"></i> Mặc định
+                            </button>
+                            <button onclick="stopAudio()" class="bg-red-600/20 text-red-400 border border-red-500/30 hover:bg-red-600/30 font-medium py-3 px-4 rounded-lg flex flex-col items-center">
+                                <i class="fa-solid fa-stop text-2xl mb-2"></i> Dừng tiếng
+                            </button>
+                            <select id="quick-emotion" onchange="setEmotion(this.value)" class="w-full bg-orange-600/20 text-orange-400 border border-orange-500/30 hover:bg-orange-600/30 font-medium py-3 px-2 rounded-lg text-center cursor-pointer">
+                                <option value="" disabled selected>Đổi cảm xúc...</option>
+                                <option value="neutral" class="bg-gray-900">Bình thường</option>
+                                <option value="happy" class="bg-gray-900">Vui vẻ</option>
+                                <option value="sad" class="bg-gray-900">Buồn</option>
+                                <option value="angry" class="bg-gray-900">Tức giận</option>
+                                <option value="sleepy" class="bg-gray-900">Buồn ngủ</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-lg mt-6">
+                        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+                            <h2 class="text-lg font-medium text-white">Điều khiển xe (Test Motor)</h2>
+                            <div class="flex items-center space-x-2 text-sm text-gray-400">
+                                <span>Thời gian:</span>
+                                <select id="chassis-duration" class="bg-gray-800 border border-gray-700 rounded-lg px-3 py-1.5 text-white focus:outline-none focus:border-brand-500">
+                                    <option value="500">0.5 giây</option>
+                                    <option value="1000" selected>1 giây</option>
+                                    <option value="2000">2 giây</option>
+                                    <option value="5000">5 giây</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-3 gap-3 max-w-xs mx-auto">
+                            <div></div>
+                            <button onclick="controlChassis('forward')" class="bg-emerald-600/20 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-600/30 font-medium py-3 px-4 rounded-lg flex flex-col items-center">
+                                <i class="fa-solid fa-arrow-up text-xl mb-1"></i> Tiến
+                            </button>
+                            <div></div>
+                            <button onclick="controlChassis('left')" class="bg-sky-600/20 text-sky-400 border border-sky-500/30 hover:bg-sky-600/30 font-medium py-3 px-4 rounded-lg flex flex-col items-center">
+                                <i class="fa-solid fa-arrow-left text-xl mb-1"></i> Trái
+                            </button>
+                            <button onclick="controlChassis('stop')" class="bg-red-600/20 text-red-400 border border-red-500/30 hover:bg-red-600/30 font-medium py-3 px-4 rounded-lg flex flex-col items-center">
+                                <i class="fa-solid fa-stop text-xl mb-1"></i> Dừng
+                            </button>
+                            <button onclick="controlChassis('right')" class="bg-sky-600/20 text-sky-400 border border-sky-500/30 hover:bg-sky-600/30 font-medium py-3 px-4 rounded-lg flex flex-col items-center">
+                                <i class="fa-solid fa-arrow-right text-xl mb-1"></i> Phải
+                            </button>
+                            <div></div>
+                            <button onclick="controlChassis('backward')" class="bg-amber-600/20 text-amber-400 border border-amber-500/30 hover:bg-amber-600/30 font-medium py-3 px-4 rounded-lg flex flex-col items-center">
+                                <i class="fa-solid fa-arrow-down text-xl mb-1"></i> Lùi
+                            </button>
+                            <div></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Voice -->
+                <div id="view-voice" class="view-section hidden">
+                    <div class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-lg max-w-2xl mx-auto">
+                        <div class="flex items-center mb-6"><div class="w-10 h-10 rounded-full bg-pink-500/20 text-pink-400 flex items-center justify-center mr-4"><i class="fa-solid fa-volume-high text-xl"></i></div>
+                            <div><h2 class="text-xl font-semibold text-white">Âm thanh & Giọng nói</h2><p class="text-sm text-gray-400">Điều chỉnh mức âm lượng của thiết bị</p></div>
+                        </div>
+                        <div class="space-y-8">
+                            <div>
+                                <div class="flex justify-between mb-2"><label class="text-sm font-medium text-gray-300">Âm lượng (Volume)</label><span id="vol-val" class="text-sm text-pink-400 font-mono">50%</span></div>
+                                <input type="range" id="volume" min="0" max="100" value="50" onchange="setVolume(this.value)" oninput="document.getElementById('vol-val').innerText = this.value + '%'" class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-pink-500">
+                            </div>
+                            <div class="pt-6 border-t border-gray-800">
+                                <h3 class="text-white font-medium mb-3">Phát nhạc từ Link (OGG/Opus)</h3>
+                                <div class="flex space-x-2">
+                                    <input type="text" id="audio-url" placeholder="Nhập URL bài hát (https://raw.githubusercontent.com/.../song.ogg)" class="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-sm text-white focus:outline-none focus:border-brand-500">
+                                </div>
+                                <div class="flex space-x-2 mt-3">
+                                    <button onclick="playMusicUrl()" class="bg-brand-600 hover:bg-brand-500 text-white font-medium py-2 px-4 rounded-lg flex-1"><i class="fa-solid fa-play mr-2"></i> Phát nhạc</button>
+                                    <button onclick="stopMusic()" class="bg-gray-700 hover:bg-gray-600 text-white font-medium py-2 px-4 rounded-lg flex-1"><i class="fa-solid fa-stop mr-2"></i> Dừng</button>
+                                </div>
+                            </div>
+                            <div class="pt-6 border-t border-gray-800 mt-6">
+                                <h3 class="text-white font-medium mb-3">Kho nhạc Github (xiaozhi-music)</h3>
+                                <div class="flex space-x-2">
+                                    <select id="github-song-select" class="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-sm text-white focus:outline-none focus:border-brand-500">
+                                        <option value="">Đang tải danh sách...</option>
+                                    </select>
+                                    <button onclick="playGithubMusic()" class="bg-brand-600 hover:bg-brand-500 text-white font-medium py-2 px-4 rounded-lg"><i class="fa-solid fa-play"></i></button>
+                                </div>
+                                <p class="text-xs text-gray-500 mt-2">Danh sách lấy trực tiếp từ repo tomhumvlog-dotcom/xiaozhi-music</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Schedule -->
+                <div id="view-schedule" class="view-section hidden">
+                    <div class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-lg max-w-3xl mx-auto">
+                        <div class="flex items-center mb-6"><div class="w-10 h-10 rounded-full bg-blue-500/20 text-blue-400 flex items-center justify-center mr-4"><i class="fa-solid fa-calendar-check text-xl"></i></div>
+                            <div><h2 class="text-xl font-semibold text-white">Lịch biểu & Báo thức</h2><p class="text-sm text-gray-400">Robot sẽ thức dậy và nhắc nhở vào thời gian này</p></div>
+                        </div>
+                        
+                        <div class="bg-gray-950 p-4 rounded-lg border border-gray-800 mb-6">
+                            <h3 class="text-white font-medium mb-3">Thêm nhắc nhở mới</h3>
+                            <div class="grid grid-cols-1 md:grid-cols-12 gap-4">
+                                <div class="md:col-span-6">
+                                    <input type="text" id="sched-title" placeholder="Nội dung (VD: Uống thuốc, Dậy đi học)" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
+                                </div>
+                                <div class="md:col-span-4">
+                                    <input type="datetime-local" id="sched-time" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
+                                </div>
+                                <div class="md:col-span-2">
+                                    <button onclick="addSchedule()" class="w-full bg-brand-600 hover:bg-brand-500 text-white font-medium py-2 rounded-lg">Thêm</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div>
+                            <h3 class="text-gray-400 text-sm font-medium mb-3 uppercase tracking-wider">Danh sách nhắc nhở</h3>
+                            <div id="schedule-list" class="space-y-2">
+                                <!-- JS will populate this -->
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Network -->
+                <div id="view-network" class="view-section hidden">
+                    <div class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-lg max-w-2xl mx-auto">
+                        <div class="flex items-center mb-6"><div class="w-10 h-10 rounded-full bg-green-500/20 text-green-400 flex items-center justify-center mr-4"><i class="fa-solid fa-wifi text-xl"></i></div>
+                            <div><h2 class="text-xl font-semibold text-white">Mạng Wi-Fi</h2><p class="text-sm text-gray-400">Kết nối XiaoZhi với Internet</p></div>
+                        </div>
+                        <div class="space-y-4">
+                            <div>
+                                <label class="text-sm font-medium text-gray-300 block mb-1">Tên Wi-Fi (SSID)</label>
+                                <div class="flex space-x-2">
+                                    <input type="text" id="wifi-ssid" placeholder="Nhập tên mạng" class="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
+                                    <button onclick="scanWifi()" class="bg-gray-700 hover:bg-gray-600 text-white font-medium py-2 px-3 rounded-lg"><i class="fa-solid fa-rotate-right"></i> Quét</button>
+                                </div>
+                                <select id="wifi-scan-results" onchange="document.getElementById('wifi-ssid').value = this.value; this.classList.add('hidden')" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500 mt-2 hidden">
+                                    <option value="">Chọn WiFi quét được...</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="text-sm font-medium text-gray-300 block mb-1">Mật khẩu</label>
+                                <input type="password" id="wifi-pass" placeholder="Nhập mật khẩu" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
+                            </div>
+                            <button onclick="saveWifi()" class="w-full bg-brand-600 hover:bg-brand-500 text-white font-medium py-2 rounded-lg mt-4"><i class="fa-solid fa-save mr-2"></i> Lưu cấu hình mạng</button>
+                        </div>
+                        <div class="mt-8">
+                            <h3 class="text-gray-400 text-sm font-medium mb-3">DANH SÁCH ĐÃ LƯU</h3>
+                            <div id="wifi-list" class="space-y-2">
+                                <!-- JS will populate this -->
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+
+                <div id="view-system" class="view-section hidden">
+                    <div class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-lg max-w-3xl mx-auto">
+                        <h2 class="text-xl font-semibold text-white mb-6">Hệ thống</h2>
+                        <div class="flex flex-col md:flex-row md:items-center justify-between p-4 bg-gray-950 border border-gray-800 rounded-lg">
+                            <div><h3 class="text-white font-medium mb-1">Khởi động lại Robot</h3></div>
+                            <button onclick="triggerReboot()" class="bg-gray-700 hover:bg-gray-600 text-white font-medium py-2 px-4 rounded-lg">Khởi động lại</button>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+    </main>
+
+    <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col space-y-3"></div>
+
+    <script>
+        const navButtons = document.querySelectorAll('.nav-btn');
+        const viewSections = document.querySelectorAll('.view-section');
+        const pageTitle = document.getElementById('page-title');
+
+        navButtons.forEach(btn => {
+            btn.addEventListener('click', () => {
+                const targetId = btn.getAttribute('data-target');
+                const titleText = btn.querySelector('span').innerText;
+                
+                navButtons.forEach(b => {
+                    b.classList.remove('text-brand-400', 'bg-brand-900/30');
+                    b.classList.add('text-gray-400', 'hover:text-white', 'hover:bg-gray-800');
+                });
+                btn.classList.remove('text-gray-400', 'hover:text-white', 'hover:bg-gray-800');
+                btn.classList.add('text-brand-400', 'bg-brand-900/30');
+                pageTitle.innerText = titleText;
+
+                viewSections.forEach(view => {
+                    if (view.id === targetId) { view.classList.remove('hidden'); view.classList.add('block', 'animate-fade-in'); } 
+                    else { view.classList.add('hidden'); view.classList.remove('block', 'animate-fade-in'); }
+                });
+                if (targetId === 'view-schedule') {
+                    loadSchedules();
+                } else if (targetId === 'view-network') {
+                    loadWifiList();
+                }
+                if (window.innerWidth < 768) toggleSidebar();
+            });
+        });
+
+        function toggleSidebar() {
+            const sidebar = document.getElementById('sidebar');
+            const mobileOverlay = document.getElementById('mobile-overlay');
+            if (sidebar.classList.contains('-translate-x-full')) {
+                sidebar.classList.remove('-translate-x-full');
+                mobileOverlay.classList.remove('hidden');
+                setTimeout(() => mobileOverlay.classList.remove('opacity-0'), 10);
+            } else {
+                sidebar.classList.add('-translate-x-full');
+                mobileOverlay.classList.add('opacity-0');
+                setTimeout(() => mobileOverlay.classList.add('hidden'), 300);
+            }
+        }
+
+        function showToast(message, type = 'success') {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            toast.className = 'toast-enter bg-gray-800 border border-gray-700 text-white px-4 py-3 rounded-lg shadow-xl flex items-center max-w-xs';
+            toast.innerHTML = `<span class="text-sm">${message}</span>`;
+            container.appendChild(toast);
+            setTimeout(() => { toast.classList.remove('toast-enter'); toast.classList.add('toast-exit'); setTimeout(() => toast.remove(), 300); }, 3000);
+        }
+
+        function updateState() {
+            fetch('/api/state').then(r => r.json()).then(data => {
+                document.getElementById('status-text').innerText = data.state;
+                document.getElementById('volume').value = data.volume;
+                document.getElementById('vol-val').innerText = data.volume + '%';
+            }).catch(e => console.error(e));
+                
+            fetch('/api/info').then(r => r.json()).then(data => {
+                if(data.battery >= 0) {
+                    document.getElementById('battery-text').innerText = data.battery + '%';
+                    document.getElementById('battery-bar').style.width = data.battery + '%';
+                } else {
+                    document.getElementById('battery-text').innerText = 'Cắm nguồn';
+                    document.getElementById('battery-bar').style.width = '100%';
+                }
+                const hours = Math.floor(data.uptime / 3600);
+                const minutes = Math.floor((data.uptime % 3600) / 60);
+                document.getElementById('uptime-text').innerText = `${hours}h ${minutes}m`;
+                if(data.ip) document.getElementById('ip-text').innerText = data.ip;
+            }).catch(e => console.error(e));
+
+            fetch('/api/chat_history').then(r => r.json()).then(data => {
+                const box = document.getElementById('chat-history');
+                if(!data || data.length === 0) {
+                    box.innerHTML = '<div class="text-gray-500 text-center text-sm">Chưa có tin nhắn</div>';
+                    return;
+                }
+                const isAtBottom = box.scrollHeight - box.scrollTop <= box.clientHeight + 10;
+                box.innerHTML = '';
+                data.forEach(msg => {
+                    const div = document.createElement('div');
+                    if (msg.role === 'user') {
+                        div.className = 'self-end bg-brand-600 text-white rounded-lg py-2 px-3 max-w-[80%] text-sm break-words';
+                        div.innerText = msg.content;
+                    } else if (msg.role === 'assistant') {
+                        div.className = 'self-start bg-gray-700 text-white rounded-lg py-2 px-3 max-w-[80%] text-sm break-words';
+                        div.innerText = msg.content;
+                    } else {
+                        div.className = 'self-center text-gray-500 text-xs my-1 break-words';
+                        div.innerText = msg.content;
+                    }
+                    box.appendChild(div);
+                });
+                if (isAtBottom) box.scrollTop = box.scrollHeight;
+            }).catch(e => console.error(e));
+        }
+
+        function setVolume(val) { fetch('/api/volume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ volume: parseInt(val) }) }); }
+        function toggleChat() { fetch('/api/chat', { method: 'POST' }); showToast('Đang kích hoạt microphone...'); }
+        function playMusicUrl() {
+            const url = document.getElementById('audio-url').value.trim();
+            if(!url) return showToast('Vui lòng nhập Link bài hát', 'error');
+            fetch('/api/play', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: url }) });
+            showToast('Đang tải và phát nhạc...');
+        }
+        function stopMusic() { fetch('/api/stop_audio', { method: 'POST' }); showToast('Đã dừng nhạc'); }
+        
+        function playGithubMusic() {
+            const url = document.getElementById('github-song-select').value;
+            if(!url) return showToast('Vui lòng chọn bài hát', 'error');
+            fetch('/api/play', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: url }) });
+            showToast('Đang tải bài hát từ Github...');
+        }
+
+        // Fetch Github repo songs
+        fetch('https://api.github.com/repos/tomhumvlog-dotcom/xiaozhi-music/git/trees/main?recursive=1')
+            .then(r=>r.json()).then(data => {
+                const select = document.getElementById('github-song-select');
+                select.innerHTML = '<option value="">-- Chọn bài hát --</option>';
+                if(data && data.tree) {
+                    data.tree.forEach(file => {
+                        if(file.path.endsWith('.ogg') || file.path.endsWith('.opus')) {
+                            const opt = document.createElement('option');
+                            opt.value = `https://raw.githubusercontent.com/tomhumvlog-dotcom/xiaozhi-music/main/${file.path}`;
+                            opt.textContent = file.path;
+                            select.appendChild(opt);
+                        }
+                    });
+                }
+            }).catch(e => {
+                document.getElementById('github-song-select').innerHTML = '<option value="">Lỗi tải danh sách</option>';
+            });
+
+        function playAudioPrompt() {
+            const url = prompt("Nhập link nhạc OGG/Opus (Ví dụ: https://.../nhac.ogg):");
+            if(url) { fetch('/api/play', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: url }) }); showToast('Đang tải nhạc OGG...'); }
+        }
+        function stopAudio() { fetch('/api/stop_audio', { method: 'POST' }); showToast('Đã dừng âm thanh.'); }
+
+        function sendChat() {
+            const input = document.getElementById('chat-input');
+            const text = input.value.trim();
+            if (!text) return;
+            fetch('/api/chat_text', { 
+                method: 'POST', 
+                headers: { 'Content-Type': 'application/json' }, 
+                body: JSON.stringify({ text: text }) 
+            }).then(() => {
+                input.value = '';
+                showToast('Đã gửi tin nhắn cho XiaoZhi.');
+            }).catch(() => showToast('Lỗi gửi tin nhắn', 'error'));
+        }
+
+        function setEmotion(val) { fetch('/api/emotion', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ emotion: val }) }); showToast('Đã đổi cảm xúc.'); }
+        function setDisplayMode(val) { fetch('/api/display_mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: val }) }); showToast('Đã đổi chế độ màn hình.'); }
+        function controlChassis(action) {
+            const duration = parseInt(document.getElementById('chassis-duration').value || '1000', 10);
+            fetch('/api/chassis', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: action, duration_ms: duration })
+            }).then(r => r.json()).then(d => {
+                if (d.status === 'ok') {
+                    showToast('Đã gửi lệnh xe: ' + action);
+                } else {
+                    showToast('Board hiện tại không hỗ trợ điều khiển xe', 'error');
+                }
+            }).catch(() => showToast('Lỗi gửi lệnh điều khiển xe', 'error'));
+        }
+        function triggerReboot() { if(confirm("Khởi động lại mạch XiaoZhi?")) { fetch('/api/reboot', { method: 'POST' }); showToast('Robot đang khởi động lại!'); } }
+
+        // --- SCHEDULE LOGIC ---
+        let currentSchedules = [];
+
+        function loadSchedules() {
+            fetch('/api/schedule').then(r => r.json()).then(data => {
+                currentSchedules = data || [];
+                renderSchedules();
+            }).catch(e => console.error(e));
+        }
+
+        function renderSchedules() {
+            const list = document.getElementById('schedule-list');
+            list.innerHTML = '';
+            if(currentSchedules.length === 0) {
+                list.innerHTML = '<div class="text-gray-500 py-4 text-center border border-dashed border-gray-700 rounded-lg">Chưa có lịch nhắc nhở nào.</div>';
+                return;
+            }
+            
+            currentSchedules.forEach(item => {
+                const d = new Date(item.scheduled_at * 1000);
+                const timeStr = d.toLocaleString('vi-VN');
+                const div = document.createElement('div');
+                div.className = 'flex justify-between items-center bg-gray-800 p-4 rounded-lg mb-2 border border-gray-700';
+                div.innerHTML = `
+                    <div>
+                        <div class="text-white font-medium">${item.title}</div>
+                        <div class="text-sm text-brand-400 mt-1"><i class="fa-regular fa-clock mr-1"></i> ${timeStr}</div>
+                    </div>
+                    <button onclick="deleteSchedule(${item.id})" class="text-red-400 hover:text-red-300 p-2"><i class="fa-solid fa-trash"></i></button>
+                `;
+                list.appendChild(div);
+            });
+        }
+
+        function addSchedule() {
+            const title = document.getElementById('sched-title').value;
+            const timeVal = document.getElementById('sched-time').value;
+            if(!title || !timeVal) {
+                showToast('Vui lòng nhập nội dung và chọn thời gian', 'error');
+                return;
+            }
+            
+            const timestamp = Math.floor(new Date(timeVal).getTime() / 1000);
+            const newItem = {
+                id: Math.floor(Math.random() * 1000000),
+                title: title,
+                scheduled_at: timestamp,
+                repeat: "once",
+                notified: false
+            };
+            
+            currentSchedules.push(newItem);
+            saveSchedules();
+        }
+
+        function deleteSchedule(id) {
+            currentSchedules = currentSchedules.filter(item => item.id !== id);
+            saveSchedules();
+        }
+
+        // --- WIFI LOGIC ---
+        function loadWifiList() {
+            fetch('/api/wifi').then(r => r.json()).then(data => {
+                const list = document.getElementById('wifi-list');
+                list.innerHTML = '';
+                if(!data || data.length === 0) {
+                    list.innerHTML = '<div class="text-gray-500 py-4 text-center border border-dashed border-gray-700 rounded-lg">Chưa có WiFi nào được lưu.</div>';
+                    return;
+                }
+                data.forEach((item, index) => {
+                    const div = document.createElement('div');
+                    div.className = 'flex justify-between items-center bg-gray-800 p-3 rounded-lg border border-gray-700';
+                    div.innerHTML = `
+                        <div class="text-white font-medium"><i class="fa-solid fa-wifi text-gray-400 mr-2"></i>${item.ssid}</div>
+                    `;
+                    list.appendChild(div);
+                });
+            }).catch(e => console.error(e));
+        }
+
+        function saveWifi() {
+            const ssid = document.getElementById('wifi-ssid').value.trim();
+            const pass = document.getElementById('wifi-pass').value.trim();
+            if(!ssid) { showToast('Vui lòng nhập SSID', 'error'); return; }
+            
+            fetch('/api/wifi', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ssid: ssid, password: pass })
+            }).then(r => r.json()).then(d => {
+                if(d.status === 'ok') {
+                    showToast('Đã lưu WiFi thành công! Vui lòng khởi động lại.');
+                    document.getElementById('wifi-ssid').value = '';
+                    document.getElementById('wifi-pass').value = '';
+                    loadWifiList();
+                }
+            }).catch(e => showToast('Lỗi lưu WiFi', 'error'));
+        }
+
+        function scanWifi() {
+            showToast('Đang quét WiFi, vui lòng chờ...');
+            const select = document.getElementById('wifi-scan-results');
+            select.classList.remove('hidden');
+            select.innerHTML = '<option value="">Đang quét...</option>';
+            fetch('/api/wifi_scan').then(r => r.json()).then(data => {
+                select.innerHTML = '<option value="">Chọn WiFi quét được...</option>';
+                if(data && data.length > 0) {
+                    data.sort((a,b) => b.rssi - a.rssi).forEach(ap => {
+                        if(ap.ssid) {
+                            const opt = document.createElement('option');
+                            opt.value = ap.ssid;
+                            opt.textContent = `${ap.ssid} (${ap.rssi}dBm)`;
+                            select.appendChild(opt);
+                        }
+                    });
+                } else {
+                    select.innerHTML = '<option value="">Không tìm thấy WiFi</option>';
+                }
+            }).catch(e => {
+                select.innerHTML = '<option value="">Lỗi quét WiFi</option>';
+            });
+        }
+
+        function saveSchedules() {
+            fetch('/api/schedule', {
+                method: 'POST',
+                body: JSON.stringify(currentSchedules)
+            }).then(r => r.json()).then(d => {
+                if(d.status === 'ok') {
+                    showToast('Đã cập nhật lịch biểu');
+                    renderSchedules();
+                    document.getElementById('sched-title').value = '';
+                    document.getElementById('sched-time').value = '';
+                }
+            }).catch(e => {
+                showToast('Lỗi lưu lịch', 'error');
+            });
+        }
+        
+        setInterval(updateState, 3000);
+        updateState();
+    </script>
+</body>
+</html>
+)rawliteral";
+
+esp_err_t WebServer::RootGetHandler(httpd_req_t *req) {
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, INDEX_HTML, HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::StateGetHandler(httpd_req_t *req) {
+    auto& app = Application::GetInstance();
+    auto codec = Board::GetInstance().GetAudioCodec();
+    
+    const char* state_str = "Chưa rõ";
+    switch(app.GetDeviceState()) {
+        case kDeviceStateIdle: state_str = "Sẵn sàng (Nghỉ)"; break;
+        case kDeviceStateListening: state_str = "Đang nghe..."; break;
+        case kDeviceStateSpeaking: state_str = "Đang nói..."; break;
+        case kDeviceStateNotifying: state_str = "Đang phát thông báo/nhạc"; break;
+        case kDeviceStateStarting: state_str = "Khởi động"; break;
+        case kDeviceStateWifiConfiguring: state_str = "Cấu hình WiFi"; break;
+        default: state_str = "Bận..."; break;
+    }
+
+    char response[128];
+    snprintf(response, sizeof(response), "{\"state\":\"%s\", \"volume\":%d}", state_str, codec->output_volume());
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::InfoGetHandler(httpd_req_t *req) {
+    auto& board = Board::GetInstance();
+    int battery_level = -1;
+    bool charging = false, discharging = false;
+    board.GetBatteryLevel(battery_level, charging, discharging);
+    
+    uint32_t free_ram = esp_get_free_heap_size();
+    uint32_t uptime = esp_timer_get_time() / 1000000;
+
+
+    esp_netif_t *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t ip_info;
+    char ip_str[16] = "0.0.0.0";
+    if (netif && esp_netif_get_ip_info(netif, &ip_info) == ESP_OK) {
+        snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&ip_info.ip));
+    }
+
+    char response[128];
+    snprintf(response, sizeof(response), "{\"battery\":%d, \"free_ram\":%lu, \"uptime\":%lu, \"ip\":\"%s\"}", 
+             battery_level, free_ram, uptime, ip_str);
+             
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::VolumePostHandler(httpd_req_t *req) {
+    char buf[100];
+    int ret, remaining = req->content_len;
+    if (remaining >= sizeof(buf)) return ESP_FAIL;
+    if ((ret = httpd_req_recv(req, buf, remaining)) <= 0) return ESP_FAIL;
+    buf[ret] = '\0';
+
+    cJSON *root = cJSON_Parse(buf);
+    if (root) {
+        cJSON *vol = cJSON_GetObjectItem(root, "volume");
+        if (cJSON_IsNumber(vol)) {
+            Board::GetInstance().GetAudioCodec()->SetOutputVolume(vol->valueint);
+        }
+        cJSON_Delete(root);
+    }
+    return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::ChatTogglePostHandler(httpd_req_t *req) {
+    Application::GetInstance().ToggleChatState();
+    return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::ChatTextPostHandler(httpd_req_t *req) {
+    char buf[1024];
+    int ret, remaining = req->content_len;
+    if (remaining >= sizeof(buf)) return ESP_FAIL;
+    if ((ret = httpd_req_recv(req, buf, remaining)) <= 0) return ESP_FAIL;
+    buf[ret] = '\0';
+
+    cJSON *root = cJSON_Parse(buf);
+    if (root) {
+        cJSON *text = cJSON_GetObjectItem(root, "text");
+        if (cJSON_IsString(text) && strlen(text->valuestring) > 0) {
+            Application::GetInstance().ChatText(std::string(text->valuestring));
+        }
+        cJSON_Delete(root);
+    }
+    return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::PlayAudioPostHandler(httpd_req_t *req) {
+    char buf[256];
+    int ret, remaining = req->content_len;
+    if (remaining >= sizeof(buf)) return ESP_FAIL;
+    if ((ret = httpd_req_recv(req, buf, remaining)) <= 0) return ESP_FAIL;
+    buf[ret] = '\0';
+
+    cJSON *root = cJSON_Parse(buf);
+    if (root) {
+        cJSON *url = cJSON_GetObjectItem(root, "url");
+        if (cJSON_IsString(url)) {
+            Application::GetInstance().StartNotification(url->valuestring, {});
+        }
+        cJSON_Delete(root);
+    }
+    return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::StopAudioPostHandler(httpd_req_t *req) {
+    Application::GetInstance().StopNotification();
+    return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::EmotionPostHandler(httpd_req_t *req) {
+    char buf[128];
+    int ret, remaining = req->content_len;
+    if (remaining >= sizeof(buf)) return ESP_FAIL;
+    if ((ret = httpd_req_recv(req, buf, remaining)) <= 0) return ESP_FAIL;
+    buf[ret] = '\0';
+
+    cJSON *root = cJSON_Parse(buf);
+    if (root) {
+        cJSON *emotion = cJSON_GetObjectItem(root, "emotion");
+        if (cJSON_IsString(emotion)) {
+            Application::GetInstance().Schedule([em = std::string(emotion->valuestring)]() {
+                Board::GetInstance().GetDisplay()->SetEmotion(em.c_str());
+            });
+        }
+        cJSON_Delete(root);
+    }
+    return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::DisplayModePostHandler(httpd_req_t *req) {
+    char buf[128];
+    int ret, remaining = req->content_len;
+    if (remaining >= sizeof(buf)) return ESP_FAIL;
+    if ((ret = httpd_req_recv(req, buf, remaining)) <= 0) return ESP_FAIL;
+    buf[ret] = '\0';
+
+    cJSON *root = cJSON_Parse(buf);
+    if (root) {
+        cJSON *mode = cJSON_GetObjectItem(root, "mode");
+        if (cJSON_IsString(mode)) {
+            Application::GetInstance().Schedule([m = std::string(mode->valuestring)]() {
+                auto display = Board::GetInstance().GetDisplay();
+                auto oled = static_cast<OledDisplay*>(display);
+                if (oled) {
+                    oled->SetEmotionMode(m, 4000);
+                }
+            });
+        }
+        cJSON_Delete(root);
+    }
+    return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::RebootPostHandler(httpd_req_t *req) {
+    httpd_resp_send(req, "{\"status\":\"rebooting\"}", HTTPD_RESP_USE_STRLEN);
+    Application::GetInstance().Schedule([]() {
+        Application::GetInstance().Reboot();
+    });
+    return ESP_OK;
+}
+
+esp_err_t WebServer::ScheduleGetHandler(httpd_req_t *req) {
+    Settings settings("schedule");
+    std::string items = settings.GetString("items", "[]");
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    return httpd_resp_send(req, items.c_str(), HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::SchedulePostHandler(httpd_req_t *req) {
+    if (req->content_len >= 2048) {
+        return httpd_resp_send_500(req);
+    }
+    
+    char *buf = (char *)malloc(2048);
+    if (!buf) {
+        return httpd_resp_send_500(req);
+    }
+    
+    int ret = httpd_req_recv(req, buf, req->content_len);
+    if (ret <= 0) {
+        free(buf);
+        return httpd_resp_send_500(req);
+    }
+    buf[ret] = '\0';
+    
+    cJSON *arr = cJSON_Parse(buf);
+    if (!arr || !cJSON_IsArray(arr)) {
+        if(arr) cJSON_Delete(arr);
+        free(buf);
+        return httpd_resp_send_500(req);
+    }
+    cJSON_Delete(arr);
+    
+    Settings settings("schedule", true);
+    settings.SetString("items", buf);
+    free(buf);
+    
+    return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::WifiGetHandler(httpd_req_t *req) {
+    auto& manager = SsidManager::GetInstance();
+    auto list = manager.GetSsidList();
+    
+    cJSON *arr = cJSON_CreateArray();
+    for(const auto& item : list) {
+        cJSON *obj = cJSON_CreateObject();
+        cJSON_AddStringToObject(obj, "ssid", item.ssid.c_str());
+        cJSON_AddItemToArray(arr, obj);
+    }
+    
+    char* json_str = cJSON_PrintUnformatted(arr);
+    cJSON_Delete(arr);
+    
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    esp_err_t ret = httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+    free(json_str);
+    return ret;
+}
+
+esp_err_t WebServer::WifiPostHandler(httpd_req_t *req) {
+    if (req->content_len >= 1024) return httpd_resp_send_500(req);
+    
+    char buf[1024];
+    int ret = httpd_req_recv(req, buf, req->content_len);
+    if (ret <= 0) return httpd_resp_send_500(req);
+    buf[ret] = '\0';
+    
+    cJSON *root = cJSON_Parse(buf);
+    if (root) {
+        cJSON *ssid_json = cJSON_GetObjectItem(root, "ssid");
+        cJSON *pass_json = cJSON_GetObjectItem(root, "password");
+        if (cJSON_IsString(ssid_json) && cJSON_IsString(pass_json)) {
+            SsidManager::GetInstance().AddSsid(ssid_json->valuestring, pass_json->valuestring);
+        }
+        cJSON_Delete(root);
+    }
+    return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::WifiScanGetHandler(httpd_req_t *req) {
+    wifi_scan_config_t scan_config = {};
+    scan_config.show_hidden = false;
+    scan_config.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+    
+    esp_err_t ret = esp_wifi_scan_start(&scan_config, true);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "WiFi scan start failed: %s", esp_err_to_name(ret));
+        return httpd_resp_send_500(req);
+    }
+    
+    uint16_t ap_count = 0;
+    esp_wifi_scan_get_ap_num(&ap_count);
+    
+    cJSON *arr = cJSON_CreateArray();
+    if (ap_count > 0) {
+        wifi_ap_record_t* ap_info = new wifi_ap_record_t[ap_count];
+        if (esp_wifi_scan_get_ap_records(&ap_count, ap_info) == ESP_OK) {
+            for (int i = 0; i < ap_count; i++) {
+                cJSON *obj = cJSON_CreateObject();
+                cJSON_AddStringToObject(obj, "ssid", (char*)ap_info[i].ssid);
+                cJSON_AddNumberToObject(obj, "rssi", ap_info[i].rssi);
+                cJSON_AddItemToArray(arr, obj);
+            }
+        }
+        delete[] ap_info;
+    }
+    
+    char* json_str = cJSON_PrintUnformatted(arr);
+    cJSON_Delete(arr);
+    
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    esp_err_t res = httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+    free(json_str);
+    return res;
+}
+
+esp_err_t WebServer::ChatHistoryGetHandler(httpd_req_t *req) {
+    auto& app = Application::GetInstance();
+    const auto& history = app.GetChatHistory();
+    
+    cJSON *arr = cJSON_CreateArray();
+    for (const auto& msg : history) {
+        cJSON *obj = cJSON_CreateObject();
+        cJSON_AddStringToObject(obj, "role", msg.first.c_str());
+        cJSON_AddStringToObject(obj, "content", msg.second.c_str());
+        cJSON_AddItemToArray(arr, obj);
+    }
+    
+    char* json_str = cJSON_PrintUnformatted(arr);
+    cJSON_Delete(arr);
+    
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    esp_err_t ret = httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+    free(json_str);
+    return ret;
+}
+
+esp_err_t WebServer::ChassisPostHandler(httpd_req_t *req) {
+    char buf[128];
+    int ret, remaining = req->content_len;
+    if (remaining <= 0 || remaining >= sizeof(buf)) return ESP_FAIL;
+    if ((ret = httpd_req_recv(req, buf, remaining)) <= 0) return ESP_FAIL;
+    buf[ret] = '\0';
+
+    bool ok = false;
+    cJSON *root = cJSON_Parse(buf);
+    if (root) {
+        cJSON *action = cJSON_GetObjectItem(root, "action");
+        cJSON *duration = cJSON_GetObjectItem(root, "duration_ms");
+        int duration_ms = cJSON_IsNumber(duration) ? duration->valueint : 1000;
+        if (cJSON_IsString(action)) {
+            ok = Board::GetInstance().ControlChassis(action->valuestring, duration_ms);
+        }
+        cJSON_Delete(root);
+    }
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    return httpd_resp_send(req, ok ? "{\"status\":\"ok\"}" : "{\"status\":\"unsupported\"}",
+                           HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::ControlPostHandler(httpd_req_t *req) {
+    char buf[256];
+    int ret, remaining = req->content_len;
+    if (remaining <= 0 || remaining >= sizeof(buf)) return ESP_FAIL;
+    if ((ret = httpd_req_recv(req, buf, remaining)) <= 0) return ESP_FAIL;
+    buf[ret] = '\0';
+
+    cJSON *root = cJSON_Parse(buf);
+    if (!root) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+    }
+
+    char response[128] = "{\"status\":\"ok\"}";
+    cJSON *cmd_json = cJSON_GetObjectItem(root, "cmd");
+    if (cJSON_IsString(cmd_json)) {
+        const char *cmd = cmd_json->valuestring;
+        auto& board = Board::GetInstance();
+
+        if (strcmp(cmd, "move") == 0) {
+            cJSON *x_json = cJSON_GetObjectItem(root, "x");
+            cJSON *y_json = cJSON_GetObjectItem(root, "y");
+            int x = cJSON_IsNumber(x_json) ? x_json->valueint : 0;
+            int y = cJSON_IsNumber(y_json) ? y_json->valueint : 0;
+
+            const char *action = "stop";
+            int abs_x = x < 0 ? -x : x;
+            int abs_y = y < 0 ? -y : y;
+            if (abs_x >= 15 || abs_y >= 15) {
+                if (abs_y >= abs_x) {
+                    action = (y > 0) ? "forward" : "backward";
+                } else {
+                    action = (x < 0) ? "left" : "right";
+                }
+            }
+            board.ControlChassis(action, strcmp(action, "stop") == 0 ? 0 : 300);
+        } else if (strcmp(cmd, "stop") == 0) {
+            board.ControlChassis("stop", 0);
+        } else if (strcmp(cmd, "light") == 0) {
+            cJSON *on_json = cJSON_GetObjectItem(root, "on");
+            bool on = cJSON_IsBool(on_json) ? cJSON_IsTrue(on_json) : false;
+            board.ControlLight(on);
+        } else if (strcmp(cmd, "horn") == 0) {
+            Application::GetInstance().Schedule([]() {
+                Application::GetInstance().PlaySound(Lang::Sounds::OGG_EXCLAMATION);
+            });
+        } else if (strcmp(cmd, "ping") == 0) {
+            int battery = 100;
+            bool charging = false, discharging = false;
+            if (!board.GetBatteryLevel(battery, charging, discharging) || battery < 0) {
+                battery = 100;
+            }
+            snprintf(response, sizeof(response),
+                     "{\"status\":\"ok\",\"battery\":%d,\"distance_cm\":999,\"speed\":0}",
+                     battery);
+        }
+    }
+    cJSON_Delete(root);
+
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
+}
+
+void WebServer::Start() {
+    if (server_ != nullptr) return;
+
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.max_uri_handlers = 24;
+    config.lru_purge_enable = true;
+    
+    ESP_LOGI(TAG, "Starting web server on port: '%d'", config.server_port);
+    if (httpd_start(&server_, &config) == ESP_OK) {
+        httpd_uri_t uri_root = { .uri = "/", .method = HTTP_GET, .handler = RootGetHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_root);
+
+        httpd_uri_t uri_state = { .uri = "/api/state", .method = HTTP_GET, .handler = StateGetHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_state);
+        
+        httpd_uri_t uri_info = { .uri = "/api/info", .method = HTTP_GET, .handler = InfoGetHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_info);
+
+        httpd_uri_t uri_vol = { .uri = "/api/volume", .method = HTTP_POST, .handler = VolumePostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_vol);
+
+        httpd_uri_t uri_chat = { .uri = "/api/chat", .method = HTTP_POST, .handler = ChatTogglePostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_chat);
+
+        httpd_uri_t uri_chat_text = { .uri = "/api/chat_text", .method = HTTP_POST, .handler = ChatTextPostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_chat_text);
+
+        httpd_uri_t uri_play = { .uri = "/api/play", .method = HTTP_POST, .handler = PlayAudioPostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_play);
+        
+        httpd_uri_t uri_stop = { .uri = "/api/stop_audio", .method = HTTP_POST, .handler = StopAudioPostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_stop);
+
+        httpd_uri_t uri_chat_history = { .uri = "/api/chat_history", .method = HTTP_GET, .handler = ChatHistoryGetHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_chat_history);
+        
+        httpd_uri_t uri_emotion = { .uri = "/api/emotion", .method = HTTP_POST, .handler = EmotionPostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_emotion);
+
+        httpd_uri_t uri_display_mode = { .uri = "/api/display_mode", .method = HTTP_POST, .handler = DisplayModePostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_display_mode);
+        
+        httpd_uri_t uri_reboot = { .uri = "/api/reboot", .method = HTTP_POST, .handler = RebootPostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_reboot);
+
+        httpd_uri_t uri_sched_get = { .uri = "/api/schedule", .method = HTTP_GET, .handler = ScheduleGetHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_sched_get);
+
+        httpd_uri_t uri_sched_post = { .uri = "/api/schedule", .method = HTTP_POST, .handler = SchedulePostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_sched_post);
+
+        httpd_uri_t uri_wifi_get = { .uri = "/api/wifi", .method = HTTP_GET, .handler = WifiGetHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_wifi_get);
+
+        httpd_uri_t uri_wifi_post = { .uri = "/api/wifi", .method = HTTP_POST, .handler = WifiPostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_wifi_post);
+
+        httpd_uri_t uri_wifi_scan = { .uri = "/api/wifi_scan", .method = HTTP_GET, .handler = WifiScanGetHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_wifi_scan);
+
+        httpd_uri_t uri_chassis = { .uri = "/api/chassis", .method = HTTP_POST, .handler = ChassisPostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_chassis);
+
+        httpd_uri_t uri_api_control = { .uri = "/api/control", .method = HTTP_POST, .handler = ControlPostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_api_control);
+
+        httpd_uri_t uri_control = { .uri = "/control", .method = HTTP_POST, .handler = ControlPostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_control);
+    } else {
+        ESP_LOGE(TAG, "Error starting server!");
+    }
+}
+
+void WebServer::Stop() {
+    if (server_ != nullptr) {
+        httpd_stop(server_);
+        server_ = nullptr;
+    }
+}
+
+WebServer::~WebServer() {
+    Stop();
+}

@@ -1,5 +1,7 @@
 #include "audio_service.h"
+#include <algorithm>
 #include <esp_log.h>
+#include <cmath>
 #include <cstring>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
@@ -783,6 +785,57 @@ void AudioService::PlaySound(const std::string_view& ogg) {
         });
     demuxer->Reset();
     demuxer->Process(buf, size);
+}
+
+bool AudioService::PlayToneSequence(const std::vector<AudioTone>& tones) {
+    if (codec_ == nullptr || tones.empty()) {
+        return false;
+    }
+
+    const int sample_rate = codec_->output_sample_rate();
+    if (sample_rate <= 0) {
+        return false;
+    }
+
+    constexpr int kChunkDurationMs = 10;
+    const int chunk_samples = std::max(1, sample_rate * kChunkDurationMs / 1000);
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kAmplitude = 6000.0;
+
+    for (const auto& tone : tones) {
+        const int total_samples = sample_rate * tone.duration_ms / 1000;
+        for (int offset = 0; offset < total_samples; offset += chunk_samples) {
+            const int count = std::min(chunk_samples, total_samples - offset);
+            AudioTask task;
+            task.type = kAudioTaskTypeDecodeToPlaybackQueue;
+            task.pcm.resize(count);
+            for (int i = 0; i < count; ++i) {
+                const int sample = offset + i;
+                double envelope = 1.0;
+                const int ramp_samples = sample_rate / 200;
+                if (ramp_samples > 0) {
+                    envelope = std::min(1.0, static_cast<double>(sample) / ramp_samples);
+                    envelope = std::min(envelope, static_cast<double>(total_samples - sample - 1) /
+                                                      ramp_samples);
+                }
+                const double phase = 2.0 * kPi * tone.frequency_hz * sample / sample_rate;
+                task.pcm[i] = tone.frequency_hz == 0
+                                  ? 0
+                                  : static_cast<int16_t>(kAmplitude * envelope * std::sin(phase));
+            }
+
+            std::unique_lock<std::mutex> lock(audio_queue_mutex_);
+            audio_queue_cv_.wait(lock, [this]() {
+                return service_stopped_.load() || !audio_playback_queue_.full();
+            });
+            if (service_stopped_.load()) {
+                return false;
+            }
+            audio_playback_queue_.push_back(std::move(task));
+            audio_queue_cv_.notify_all();
+        }
+    }
+    return true;
 }
 
 bool AudioService::IsIdle() {

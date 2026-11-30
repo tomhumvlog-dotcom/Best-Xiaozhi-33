@@ -95,6 +95,11 @@ public:
      * Sends MAIN_EVENT_TOGGLE_CHAT to be handled in Run()
      */
     void ToggleChatState();
+    
+    /**
+     * Send text query to server directly
+     */
+    void ChatText(const std::string& text);
 
     /**
      * Start listening (event-based, thread-safe)
@@ -117,7 +122,12 @@ public:
     void SetAecMode(AecMode mode);
     AecMode GetAecMode() const { return aec_mode_; }
     void PlaySound(const std::string_view& sound);
+    void StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles);
+    void StopNotification();
     AudioService& GetAudioService() { return audio_service_; }
+    
+    void AddChatHistory(const std::string& role, const std::string& content);
+    const std::vector<std::pair<std::string, std::string>>& GetChatHistory() const { return chat_history_; }
     
     /**
      * Reset protocol resources (thread-safe)
@@ -143,6 +153,7 @@ private:
     NotifyPlayer notify_player_;
     uint32_t notification_playback_id_ = 0;
     std::unique_ptr<Ota> ota_;
+    std::vector<std::pair<std::string, std::string>> chat_history_;
 
     std::function<void(const std::string&)> mcp_broadcast_callback_;
 
@@ -169,8 +180,6 @@ private:
     void ContinueWakeWordInvoke(const std::string& wake_word);
     void StartListeningAudio();
     void ConfigureWakeWordForListening();
-    void StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles);
-    void StopNotification();
     void HandleNotificationFinished(uint32_t playback_id, bool success);
 
     // Activation task (runs in background)

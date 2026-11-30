@@ -85,14 +85,16 @@ bool DeviceStateMachine::IsValidTransition(DeviceState from, DeviceState to) con
                    to == kDeviceStateListening;
 
         case kDeviceStateListening:
-            // Can go to speaking or idle
+            // Can go to speaking, idle, or notifying
             return to == kDeviceStateSpeaking ||
-                   to == kDeviceStateIdle;
+                   to == kDeviceStateIdle ||
+                   to == kDeviceStateNotifying;
 
         case kDeviceStateSpeaking:
-            // Can go to listening or idle
+            // Can go to listening, idle, or notifying
             return to == kDeviceStateListening ||
-                   to == kDeviceStateIdle;
+                   to == kDeviceStateIdle ||
+                   to == kDeviceStateNotifying;
 
         case kDeviceStateNotifying:
             return to == kDeviceStateIdle;

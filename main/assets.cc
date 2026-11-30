@@ -280,6 +280,14 @@ bool Assets::LvglStrategy::Apply(Assets* assets, bool refresh_display_theme) {
 
     Assets::LoadSrmodelsFromIndex(assets, root.get());
 
+    auto display = Board::GetInstance().GetDisplay();
+    if (display == nullptr || !display->SupportsGuiOperations()) {
+        // The LVGL port is initialized by the display implementation. In particular,
+        // do not call lv_malloc for packed fonts when display initialization failed.
+        ESP_LOGW(TAG, "Skipping LVGL assets because no GUI display is available");
+        return true;
+    }
+
     auto& theme_manager = LvglThemeManager::GetInstance();
     auto light_theme = theme_manager.GetTheme("light");
     auto dark_theme = theme_manager.GetTheme("dark");
@@ -288,39 +296,43 @@ bool Assets::LvglStrategy::Apply(Assets* assets, bool refresh_display_theme) {
     if (cJSON_IsString(font)) {
         std::string fonts_text_file = font->valuestring;
         if (assets->GetAssetData(fonts_text_file, ptr, size)) {
-            auto text_font = std::make_shared<LvglCBinFont>(ptr);
-            auto display = Board::GetInstance().GetDisplay();
-            if (text_font->font() == nullptr || display == nullptr ||
-                !display->SetTextFont(text_font)) {
-                ESP_LOGW(TAG, "Ignoring invalid text font asset %s", fonts_text_file.c_str());
+            DisplayLockGuard display_lock(display);
+            if (!display_lock) {
+                ESP_LOGW(TAG, "Skipping text font asset because the display is busy");
             } else {
-                assets->DisableTextFontGlyphPush();
-
-                cJSON* metadata = cJSON_GetObjectItem(root.get(), "text_font_meta");
-                cJSON* charset = cJSON_GetObjectItem(metadata, "charset");
-                cJSON* font_size = cJSON_GetObjectItem(metadata, "size");
-                cJSON* font_bpp = cJSON_GetObjectItem(metadata, "bpp");
-                cJSON* bundle = cJSON_GetObjectItem(metadata, "bundle");
-                bool supports_glyph_push =
-                    cJSON_IsString(charset) &&
-                    (std::strcmp(charset->valuestring, "basic") == 0 ||
-                     std::strcmp(charset->valuestring, "common") == 0) &&
-                    cJSON_IsNumber(font_size) && font_size->valueint > 0 &&
-                    font_size->valuedouble == font_size->valueint && cJSON_IsNumber(font_bpp) &&
-                    font_bpp->valuedouble == font_bpp->valueint &&
-                    (font_bpp->valueint == 1 || font_bpp->valueint == 4) &&
-                    font_bpp->valueint == text_font->bpp() && cJSON_IsString(bundle) &&
-                    bundle->valuestring[0] != '\0' && std::strlen(bundle->valuestring) <= 64;
-                if (supports_glyph_push) {
-                    assets->text_font_capability_ = {
-                        .glyph_push = true,
-                        .bundle = bundle->valuestring,
-                        .charset = charset->valuestring,
-                        .size = font_size->valueint,
-                        .bpp = font_bpp->valueint,
-                    };
+                auto text_font = std::make_shared<LvglCBinFont>(ptr);
+                if (text_font->font() == nullptr || !display->SetTextFont(text_font)) {
+                    ESP_LOGW(TAG, "Ignoring invalid text font asset %s", fonts_text_file.c_str());
                 } else {
-                    ESP_LOGW(TAG, "Loaded custom text font without compatible glyph push metadata");
+                    assets->DisableTextFontGlyphPush();
+
+                    cJSON* metadata = cJSON_GetObjectItem(root.get(), "text_font_meta");
+                    cJSON* charset = cJSON_GetObjectItem(metadata, "charset");
+                    cJSON* font_size = cJSON_GetObjectItem(metadata, "size");
+                    cJSON* font_bpp = cJSON_GetObjectItem(metadata, "bpp");
+                    cJSON* bundle = cJSON_GetObjectItem(metadata, "bundle");
+                    bool supports_glyph_push =
+                        cJSON_IsString(charset) &&
+                        (std::strcmp(charset->valuestring, "basic") == 0 ||
+                         std::strcmp(charset->valuestring, "common") == 0) &&
+                        cJSON_IsNumber(font_size) && font_size->valueint > 0 &&
+                        font_size->valuedouble == font_size->valueint && cJSON_IsNumber(font_bpp) &&
+                        font_bpp->valuedouble == font_bpp->valueint &&
+                        (font_bpp->valueint == 1 || font_bpp->valueint == 4) &&
+                        font_bpp->valueint == text_font->bpp() && cJSON_IsString(bundle) &&
+                        bundle->valuestring[0] != '\0' && std::strlen(bundle->valuestring) <= 64;
+                    if (supports_glyph_push) {
+                        assets->text_font_capability_ = {
+                            .glyph_push = true,
+                            .bundle = bundle->valuestring,
+                            .charset = charset->valuestring,
+                            .size = font_size->valueint,
+                            .bpp = font_bpp->valueint,
+                        };
+                    } else {
+                        ESP_LOGW(TAG,
+                                 "Loaded custom text font without compatible glyph push metadata");
+                    }
                 }
             }
         } else {

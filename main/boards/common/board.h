@@ -82,6 +82,15 @@ public:
     virtual void SetPowerSaveLevel(PowerSaveLevel level) = 0;
     virtual std::string GetBoardJson() = 0;
     virtual std::string GetDeviceStatusJson() = 0;
+    virtual bool ControlChassis(const std::string& action, int duration_ms) {
+        (void)action;
+        (void)duration_ms;
+        return false;
+    }
+    virtual bool ControlLight(bool on) {
+        (void)on;
+        return false;
+    }
 };
 
 #define DECLARE_BOARD(BOARD_CLASS_NAME) \
