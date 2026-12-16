@@ -10,9 +10,12 @@
 #include "led/single_led.h"
 #include "assets/lang_config.h"
 #include "settings.h"
+#include "remote_mqtt_client.h"
 
 #include <esp_log.h>
 #include <esp_random.h>
+#include <esp_rom_sys.h>
+#include <esp_timer.h>
 #include <esp_netif_sntp.h>
 #include <driver/gpio.h>
 #include <driver/i2c_master.h>
@@ -29,6 +32,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
+#include <atomic>
 #include <mutex>
 #include <utility>
 
@@ -49,7 +54,10 @@ private:
     Button volume_up_button_;
     Button volume_down_button_;
     QueueHandle_t motor_command_queue_ = nullptr;
+    std::atomic<bool> obstacle_blocked_{false};
+    std::atomic<int> obstacle_distance_cm_{-1};
     std::mutex schedule_mutex_;
+    std::unique_ptr<RemoteMqttClient> remote_mqtt_;
     bool time_sync_started_ = false;
     bool is_animated_mode_ = false;
 
@@ -149,6 +157,24 @@ private:
             }
             app.ToggleChatState();
         });
+        boot_button_.OnLongPress([this]() {
+            ESP_LOGI(TAG, "BOOT button held for 5s, entering WiFi config mode");
+            Application::GetInstance().Schedule([this]() {
+                auto& app = Application::GetInstance();
+                auto state = app.GetDeviceState();
+                if (state == kDeviceStateWifiConfiguring) {
+                    ESP_LOGI(TAG, "Already in WiFi configuration mode");
+                    return;
+                }
+                if (state == kDeviceStateConnecting || state == kDeviceStateActivating) {
+                    if (!app.SetDeviceState(kDeviceStateIdle)) {
+                        ESP_LOGE(TAG, "Could not leave current device state for WiFi configuration");
+                        return;
+                    }
+                }
+                EnterWifiConfigMode();
+            });
+        }, 5000);
         touch_button_.OnClick([this]() {
             Application::GetInstance().ToggleChatState();
         });
@@ -646,6 +672,69 @@ private:
         return action == MotorAction::TurnLeft || action == MotorAction::TurnAround;
     }
 
+    static int MeasureObstacleDistanceCm() {
+        gpio_set_level(OBSTACLE_SENSOR_TRIG_GPIO, 0);
+        esp_rom_delay_us(2);
+        gpio_set_level(OBSTACLE_SENSOR_TRIG_GPIO, 1);
+        esp_rom_delay_us(10);
+        gpio_set_level(OBSTACLE_SENSOR_TRIG_GPIO, 0);
+
+        const int64_t timeout_us = 30000;
+        int64_t wait_started = esp_timer_get_time();
+        while (gpio_get_level(OBSTACLE_SENSOR_ECHO_GPIO) == 0) {
+            if (esp_timer_get_time() - wait_started >= timeout_us) {
+                return -1;
+            }
+        }
+
+        const int64_t pulse_started = esp_timer_get_time();
+        while (gpio_get_level(OBSTACLE_SENSOR_ECHO_GPIO) != 0) {
+            if (esp_timer_get_time() - pulse_started >= timeout_us) {
+                return -1;
+            }
+        }
+
+        const int64_t pulse_duration_us = esp_timer_get_time() - pulse_started;
+        return static_cast<int>(pulse_duration_us / 58);
+    }
+
+    static void ObstacleSensorTask(void* arg) {
+        auto* board = static_cast<CompactWifiBoard*>(arg);
+        gpio_config_t trigger_config = {
+            .pin_bit_mask = 1ULL << OBSTACLE_SENSOR_TRIG_GPIO,
+            .mode = GPIO_MODE_OUTPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        gpio_config_t echo_config = {
+            .pin_bit_mask = 1ULL << OBSTACLE_SENSOR_ECHO_GPIO,
+            .mode = GPIO_MODE_INPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        if (gpio_config(&trigger_config) != ESP_OK || gpio_config(&echo_config) != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to configure HY-SRF05 GPIOs");
+            vTaskDelete(nullptr);
+            return;
+        }
+
+        gpio_set_level(OBSTACLE_SENSOR_TRIG_GPIO, 0);
+        ESP_LOGI(TAG, "HY-SRF05 initialized (TRIG=%d, ECHO=%d, stop=%d cm)",
+                 OBSTACLE_SENSOR_TRIG_GPIO, OBSTACLE_SENSOR_ECHO_GPIO,
+                 OBSTACLE_STOP_DISTANCE_CM);
+
+        while (true) {
+            const int distance_cm = MeasureObstacleDistanceCm();
+            board->obstacle_distance_cm_.store(distance_cm, std::memory_order_relaxed);
+            board->obstacle_blocked_.store(distance_cm > 0 &&
+                                               distance_cm <= OBSTACLE_STOP_DISTANCE_CM,
+                                           std::memory_order_relaxed);
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+    }
+
     static void MotorControlTask(void* arg) {
         constexpr TickType_t kBlinkIntervalTicks = pdMS_TO_TICKS(200);
         auto* board = static_cast<CompactWifiBoard*>(arg);
@@ -655,7 +744,8 @@ private:
         bool turn_signal_on = false;
         TickType_t next_wiggle_toggle = 0;
         TickType_t next_blink_toggle = 0;
-        TickType_t next_random_wiggle = xTaskGetTickCount() + pdMS_TO_TICKS(5000 + (esp_random() % 15000));
+        TickType_t next_random_wiggle =
+            xTaskGetTickCount() + pdMS_TO_TICKS(5000 + (esp_random() % 15000));
         int last_gaze = 0;
 
         while (true) {
@@ -683,10 +773,17 @@ private:
             }
 
             if (xQueueReceive(board->motor_command_queue_, &command, wait_ticks) == pdPASS) {
+                if (command.action == MotorAction::Forward &&
+                    board->obstacle_blocked_.load(std::memory_order_relaxed)) {
+                    ESP_LOGW(TAG, "Forward motion blocked by obstacle within %d cm",
+                             OBSTACLE_STOP_DISTANCE_CM);
+                    command.action = MotorAction::Stop;
+                }
                 current_action = command.action;
                 now = xTaskGetTickCount();
                 deadline = now + pdMS_TO_TICKS(command.duration_ms);
-                next_random_wiggle = now + pdMS_TO_TICKS(command.duration_ms) + pdMS_TO_TICKS(5000 + (esp_random() % 15000));
+                next_random_wiggle = now + pdMS_TO_TICKS(command.duration_ms) +
+                                     pdMS_TO_TICKS(5000 + (esp_random() % 15000));
                 ESP_LOGI(TAG, "MotorControlTask exec action=%d duration_ms=%lu",
                          static_cast<int>(current_action),
                          static_cast<unsigned long>(command.duration_ms));
@@ -728,6 +825,14 @@ private:
                             break;
                     }
                 }
+            } else if (current_action == MotorAction::Forward &&
+                       board->obstacle_blocked_.load(std::memory_order_relaxed)) {
+                ESP_LOGW(TAG, "Stopping forward motion: obstacle within %d cm",
+                         OBSTACLE_STOP_DISTANCE_CM);
+                current_action = MotorAction::Stop;
+                SetMotorInputs(0, 0, 0, 0);
+                turn_signal_on = false;
+                SetTurnSignals(0, 0);
             } else if (current_action != MotorAction::Stop) {
                 now = xTaskGetTickCount();
                 if (now >= deadline) {
@@ -830,6 +935,69 @@ private:
                      MOTOR_M1_IN1_GPIO, MOTOR_M1_IN2_GPIO, MOTOR_M2_IN1_GPIO, MOTOR_M2_IN2_GPIO,
                      TURN_SIGNAL_LEFT_GPIO, TURN_SIGNAL_RIGHT_GPIO);
         }
+
+        result = xTaskCreate(ObstacleSensorTask, "obstacle_sensor", 3072, this, 2, nullptr);
+        if (result != pdPASS) {
+            ESP_LOGE(TAG, "Failed to start HY-SRF05 task");
+        }
+    }
+
+    void InitializeRemoteMqtt() {
+        RemoteMqttCallbacks callbacks;
+        callbacks.on_chassis = [this](const std::string& action, int duration_ms) {
+            return ControlChassis(action, duration_ms);
+        };
+        callbacks.on_light = [this](bool on) { return ControlLight(on); };
+        callbacks.on_display_mode = [this](const std::string& mode, int interval_ms) {
+            auto* base_display = GetDisplay();
+            if (base_display == nullptr || !base_display->IsMonochrome()) {
+                return false;
+            }
+            auto* oled = static_cast<OledDisplay*>(base_display);
+            if (!oled->SetEmotionMode(mode, static_cast<uint32_t>(interval_ms))) {
+                return false;
+            }
+            is_animated_mode_ = (mode == "animated");
+            return true;
+        };
+        callbacks.is_animated_mode = [this]() { return is_animated_mode_; };
+        callbacks.on_schedule_list = [this]() {
+            std::lock_guard<std::mutex> lock(schedule_mutex_);
+            CJsonUniquePtr items(LoadScheduleItems());
+            CJsonStringUniquePtr json(cJSON_PrintUnformatted(items.get()));
+            return json != nullptr ? std::string(json.get()) : std::string("[]");
+        };
+        callbacks.on_schedule_add = [this](const std::string& title, const std::string& time,
+                                           const std::string& repeat, bool& ok) -> std::string {
+            ReturnValue result = AddScheduleItem(title, time, repeat);
+            if (auto* msg = std::get_if<std::string>(&result)) {
+                ok = (msg->rfind("Saved schedule item ", 0) == 0);
+                return *msg;
+            }
+            ok = false;
+            return "Unexpected result";
+        };
+        callbacks.on_schedule_delete = [this](int id, bool& ok) -> std::string {
+            ReturnValue result = DeleteScheduleItem(id);
+            if (auto* flag = std::get_if<bool>(&result)) {
+                ok = *flag;
+                return ok ? "Deleted schedule item" : "Failed to delete schedule item";
+            }
+            ok = false;
+            if (auto* msg = std::get_if<std::string>(&result)) {
+                return *msg;
+            }
+            return "Failed to delete schedule item";
+        };
+        callbacks.on_schedule_replace = [this](const std::string& items_json) {
+            std::lock_guard<std::mutex> lock(schedule_mutex_);
+            CJsonUniquePtr arr(cJSON_Parse(items_json.c_str()));
+            if (arr == nullptr || !cJSON_IsArray(arr.get())) {
+                return false;
+            }
+            return SaveScheduleItems(arr.get());
+        };
+        remote_mqtt_ = std::make_unique<RemoteMqttClient>(std::move(callbacks));
     }
 
 public:
@@ -837,8 +1005,17 @@ public:
         WifiBoard::SetNetworkEventCallback(
             [this, callback = std::move(callback)](NetworkEvent event,
                                                    const std::string& data) {
-                if (event == NetworkEvent::Connected && !time_sync_started_) {
-                    InitializeTimeSync();
+                if (event == NetworkEvent::Connected) {
+                    if (!time_sync_started_) {
+                        InitializeTimeSync();
+                    }
+                    if (remote_mqtt_) {
+                        remote_mqtt_->OnNetworkConnected();
+                    }
+                } else if (event == NetworkEvent::Disconnected) {
+                    if (remote_mqtt_) {
+                        remote_mqtt_->OnNetworkDisconnected();
+                    }
                 }
                 if (callback) {
                     callback(event, data);
@@ -847,7 +1024,7 @@ public:
     }
 
     CompactWifiBoard() :
-        boot_button_(BOOT_BUTTON_GPIO),
+        boot_button_(BOOT_BUTTON_GPIO, false, 5000),
         touch_button_(TOUCH_BUTTON_GPIO, true), // TTP223 default is active high
         volume_up_button_(VOLUME_UP_BUTTON_GPIO),
         volume_down_button_(VOLUME_DOWN_BUTTON_GPIO) {
@@ -857,6 +1034,7 @@ public:
         InitializeTools();
         InitializeMotors();
         InitializeScheduleReminders();
+        InitializeRemoteMqtt();
     }
 
     virtual Led* GetLed() override {
@@ -897,6 +1075,8 @@ public:
             return QueueMotorCommand(MotorAction::TurnRight, clamped_ms);
         } else if (action == "wiggle") {
             return QueueMotorCommand(MotorAction::Wiggle, clamped_ms);
+        } else if (action == "turn_around") {
+            return QueueMotorCommand(MotorAction::TurnAround, clamped_ms);
         }
         return false;
     }
@@ -905,6 +1085,23 @@ public:
         gpio_set_level(LAMP_GPIO, on ? 1 : 0);
         ESP_LOGI(TAG, "ControlLight: %s", on ? "ON" : "OFF");
         return true;
+    }
+
+    int GetObstacleDistanceCm() const override {
+        return obstacle_distance_cm_.load(std::memory_order_relaxed);
+    }
+
+    void ReloadRemoteMqtt() override {
+        if (remote_mqtt_) {
+            remote_mqtt_->Reload();
+        }
+    }
+
+    std::string GetRemoteMqttStatusJson() const override {
+        if (remote_mqtt_) {
+            return remote_mqtt_->GetStatusJson();
+        }
+        return "{\"supported\":false}";
     }
 };
 

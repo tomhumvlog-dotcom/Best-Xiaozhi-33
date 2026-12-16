@@ -69,4 +69,9 @@
 #define TURN_SIGNAL_LEFT_GPIO  GPIO_NUM_12
 #define TURN_SIGNAL_RIGHT_GPIO GPIO_NUM_13
 
+// HY-SRF05 ultrasonic sensor (Echo must be level-shifted to 3.3 V).
+#define OBSTACLE_SENSOR_TRIG_GPIO GPIO_NUM_14
+#define OBSTACLE_SENSOR_ECHO_GPIO GPIO_NUM_17
+#define OBSTACLE_STOP_DISTANCE_CM 20
+
 #endif // _BOARD_CONFIG_H_

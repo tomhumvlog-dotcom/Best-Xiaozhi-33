@@ -68,6 +68,7 @@ static const char* INDEX_HTML = R"rawliteral(
             <ul class="space-y-1 px-3">
                 <li><button class="nav-btn w-full flex items-center px-3 py-2.5 rounded-lg text-brand-400 bg-brand-900/30 transition-colors" data-target="view-dashboard"><i class="fa-solid fa-chart-pie w-6 text-center mr-2"></i><span class="font-medium text-sm">Tổng quan</span></button></li>
                 <li><button class="nav-btn w-full flex items-center px-3 py-2.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors" data-target="view-network"><i class="fa-solid fa-wifi w-6 text-center mr-2"></i><span class="font-medium text-sm">Mạng Wi-Fi</span></button></li>
+                <li><button class="nav-btn w-full flex items-center px-3 py-2.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors" data-target="view-mqtt"><i class="fa-solid fa-cloud w-6 text-center mr-2"></i><span class="font-medium text-sm">MQTT Từ xa</span></button></li>
                 <li><button class="nav-btn w-full flex items-center px-3 py-2.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors" data-target="view-voice"><i class="fa-solid fa-volume-high w-6 text-center mr-2"></i><span class="font-medium text-sm">Âm thanh</span></button></li>
                 <li><button class="nav-btn w-full flex items-center px-3 py-2.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors" data-target="view-schedule"><i class="fa-solid fa-calendar-check w-6 text-center mr-2"></i><span class="font-medium text-sm">Lịch biểu</span></button></li>
                 <li><button class="nav-btn w-full flex items-center px-3 py-2.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors" data-target="view-system"><i class="fa-solid fa-microchip w-6 text-center mr-2"></i><span class="font-medium text-sm">Hệ thống</span></button></li>
@@ -285,6 +286,72 @@ static const char* INDEX_HTML = R"rawliteral(
                 </div>
 
 
+                <!-- MQTT -->
+                <div id="view-mqtt" class="view-section hidden">
+                    <div class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-lg max-w-2xl mx-auto">
+                        <div class="flex items-center justify-between mb-6">
+                            <div class="flex items-center">
+                                <div class="w-10 h-10 rounded-full bg-brand-500/20 text-brand-400 flex items-center justify-center mr-4"><i class="fa-solid fa-cloud text-xl"></i></div>
+                                <div><h2 class="text-xl font-semibold text-white">MQTT Điều khiển từ xa</h2><p class="text-sm text-gray-400">Kết nối Broker để điều khiển robot qua Web/Mobile từ xa</p></div>
+                            </div>
+                            <span id="mqtt-status-badge" class="text-xs px-3 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700">Đang kiểm tra...</span>
+                        </div>
+                        <div id="mqtt-error-box" class="hidden mb-4 p-3 rounded-lg bg-red-900/30 border border-red-700/50 text-red-300 text-xs"></div>
+                        <div class="space-y-4">
+                            <label class="flex items-center space-x-3 cursor-pointer">
+                                <input type="checkbox" id="mqtt-enabled" class="w-4 h-4 accent-brand-500">
+                                <span class="text-sm font-medium text-gray-200">Bật MQTT điều khiển từ xa</span>
+                            </label>
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                <div class="md:col-span-2">
+                                    <label class="text-sm font-medium text-gray-300 block mb-1">MQTT Broker Host</label>
+                                    <input type="text" id="mqtt-host" placeholder="broker.emqx.io" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
+                                </div>
+                                <div>
+                                    <label class="text-sm font-medium text-gray-300 block mb-1">Port</label>
+                                    <input type="number" id="mqtt-port" min="1" max="65535" placeholder="1883" onchange="if(this.value=='8883') document.getElementById('mqtt-tls').checked=true;" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
+                                </div>
+                            </div>
+                            <label class="flex items-center space-x-3 cursor-pointer">
+                                <input type="checkbox" id="mqtt-tls" class="w-4 h-4 accent-brand-500">
+                                <span class="text-sm text-gray-300">Dùng TLS/SSL (MQTTS, thường dùng port 8883)</span>
+                            </label>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <div>
+                                    <label class="text-sm font-medium text-gray-300 block mb-1">Topic Prefix</label>
+                                    <input type="text" id="mqtt-prefix" placeholder="xiaozhi/xxxxxx" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white font-mono text-sm focus:outline-none focus:border-brand-500">
+                                </div>
+                                <div>
+                                    <label class="text-sm font-medium text-gray-300 block mb-1">Client ID</label>
+                                    <input type="text" id="mqtt-client-id" placeholder="xiaozhi-remote-xxxxxx" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white font-mono text-sm focus:outline-none focus:border-brand-500">
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <div>
+                                    <label class="text-sm font-medium text-gray-300 block mb-1">Username (tùy chọn)</label>
+                                    <input type="text" id="mqtt-user" placeholder="Để trống nếu không dùng" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
+                                </div>
+                                <div>
+                                    <label class="text-sm font-medium text-gray-300 block mb-1">Password (tùy chọn)</label>
+                                    <input type="password" id="mqtt-pass" placeholder="Để trống để giữ nguyên" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
+                                    <label class="flex items-center space-x-2 mt-1.5 cursor-pointer">
+                                        <input type="checkbox" id="mqtt-clear-pass" class="w-3.5 h-3.5 accent-red-500">
+                                        <span class="text-xs text-gray-400">Xóa mật khẩu đã lưu</span>
+                                    </label>
+                                </div>
+                            </div>
+                            <button onclick="saveMqtt()" class="w-full bg-brand-600 hover:bg-brand-500 text-white font-medium py-2.5 rounded-lg"><i class="fa-solid fa-save mr-2"></i> Lưu & Kết nối lại MQTT</button>
+                        </div>
+                        <div class="mt-6 p-4 bg-gray-950 border border-gray-800 rounded-lg text-xs space-y-1.5 font-mono text-gray-300">
+                            <div class="text-gray-400 font-sans font-semibold mb-2">Topics đang sử dụng:</div>
+                            <div>Gửi lệnh (Sub): <span id="mqtt-topic-cmd" class="text-brand-400">-</span></div>
+                            <div>Trạng thái (Pub): <span id="mqtt-topic-state" class="text-emerald-400">-</span></div>
+                            <div>Phản hồi (Pub): <span id="mqtt-topic-ack" class="text-sky-400">-</span></div>
+                            <div>Online/LWT (Pub): <span id="mqtt-topic-status" class="text-amber-400">-</span></div>
+                        </div>
+                    </div>
+                </div>
+
                 <div id="view-system" class="view-section hidden">
                     <div class="bg-gray-900 border border-gray-800 rounded-xl p-6 shadow-lg max-w-3xl mx-auto">
                         <h2 class="text-xl font-semibold text-white mb-6">Hệ thống</h2>
@@ -327,6 +394,8 @@ static const char* INDEX_HTML = R"rawliteral(
                     loadSchedules();
                 } else if (targetId === 'view-network') {
                     loadWifiList();
+                } else if (targetId === 'view-mqtt') {
+                    loadMqttConfig();
                 }
                 if (window.innerWidth < 768) toggleSidebar();
             });
@@ -613,6 +682,81 @@ static const char* INDEX_HTML = R"rawliteral(
             }).catch(e => {
                 showToast('Lỗi lưu lịch', 'error');
             });
+        }
+
+        function loadMqttConfig() {
+            fetch('/api/mqtt').then(r => r.json()).then(d => {
+                const badge = document.getElementById('mqtt-status-badge');
+                const errBox = document.getElementById('mqtt-error-box');
+                if (d.supported === false) {
+                    badge.className = 'text-xs px-3 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700';
+                    badge.innerText = 'Không hỗ trợ trên board này';
+                    return;
+                }
+                document.getElementById('mqtt-enabled').checked = !!d.enabled;
+                document.getElementById('mqtt-host').value = d.host || 'broker.emqx.io';
+                document.getElementById('mqtt-port').value = d.port || 1883;
+                document.getElementById('mqtt-tls').checked = !!d.use_tls;
+                document.getElementById('mqtt-prefix').value = d.prefix || '';
+                document.getElementById('mqtt-client-id').value = d.client_id || '';
+                document.getElementById('mqtt-user').value = d.username || '';
+                document.getElementById('mqtt-pass').value = '';
+                document.getElementById('mqtt-pass').placeholder = d.has_password ? '•••••• (đã lưu, để trống để giữ)' : 'Để trống nếu không dùng';
+                document.getElementById('mqtt-clear-pass').checked = false;
+                document.getElementById('mqtt-topic-cmd').innerText = d.cmd_topic || '-';
+                document.getElementById('mqtt-topic-state').innerText = d.state_topic || '-';
+                document.getElementById('mqtt-topic-ack').innerText = d.ack_topic || '-';
+                document.getElementById('mqtt-topic-status').innerText = d.status_topic || '-';
+
+                if (!d.enabled) {
+                    badge.className = 'text-xs px-3 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700';
+                    badge.innerText = 'Đã tắt';
+                } else if (d.connected) {
+                    badge.className = 'text-xs px-3 py-1 rounded-full bg-green-400/10 text-green-400 border border-green-500/30';
+                    badge.innerText = 'Đã kết nối';
+                } else {
+                    badge.className = 'text-xs px-3 py-1 rounded-full bg-amber-400/10 text-amber-400 border border-amber-500/30';
+                    badge.innerText = 'Chưa kết nối';
+                }
+
+                if (d.last_error) {
+                    errBox.classList.remove('hidden');
+                    errBox.innerText = 'Lỗi gần nhất: ' + d.last_error;
+                } else {
+                    errBox.classList.add('hidden');
+                    errBox.innerText = '';
+                }
+            }).catch(() => showToast('Lỗi tải cấu hình MQTT', 'error'));
+        }
+
+        function saveMqtt() {
+            const payload = {
+                enabled: document.getElementById('mqtt-enabled').checked,
+                host: document.getElementById('mqtt-host').value.trim(),
+                port: parseInt(document.getElementById('mqtt-port').value || '1883', 10),
+                use_tls: document.getElementById('mqtt-tls').checked,
+                prefix: document.getElementById('mqtt-prefix').value.trim(),
+                client_id: document.getElementById('mqtt-client-id').value.trim(),
+                username: document.getElementById('mqtt-user').value.trim(),
+                password: document.getElementById('mqtt-pass').value,
+                clear_password: document.getElementById('mqtt-clear-pass').checked
+            };
+            if (payload.enabled && !payload.host) {
+                showToast('Vui lòng nhập MQTT Broker Host', 'error');
+                return;
+            }
+            fetch('/api/mqtt', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            }).then(r => r.json()).then(d => {
+                if (d.status === 'ok') {
+                    showToast('Đã lưu cấu hình MQTT, đang kết nối lại...');
+                    setTimeout(loadMqttConfig, 1500);
+                } else {
+                    showToast(d.message || 'Cấu hình MQTT không hợp lệ', 'error');
+                }
+            }).catch(() => showToast('Lỗi lưu cấu hình MQTT', 'error'));
         }
         
         setInterval(updateState, 3000);
@@ -1001,8 +1145,8 @@ esp_err_t WebServer::ControlPostHandler(httpd_req_t *req) {
                 battery = 100;
             }
             snprintf(response, sizeof(response),
-                     "{\"status\":\"ok\",\"battery\":%d,\"distance_cm\":999,\"speed\":0}",
-                     battery);
+                     "{\"status\":\"ok\",\"battery\":%d,\"distance_cm\":%d,\"speed\":0}",
+                     battery, board.GetObstacleDistanceCm());
         }
     }
     cJSON_Delete(root);
@@ -1011,11 +1155,117 @@ esp_err_t WebServer::ControlPostHandler(httpd_req_t *req) {
     return httpd_resp_send(req, response, HTTPD_RESP_USE_STRLEN);
 }
 
+esp_err_t WebServer::MqttGetHandler(httpd_req_t *req) {
+    std::string status = Board::GetInstance().GetRemoteMqttStatusJson();
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    return httpd_resp_send(req, status.c_str(), HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t WebServer::MqttPostHandler(httpd_req_t *req) {
+    if (req->content_len <= 0 || req->content_len >= 1024) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid content length");
+    }
+
+    char buf[1024];
+    int received = 0;
+    while (received < req->content_len) {
+        int ret = httpd_req_recv(req, buf + received, req->content_len - received);
+        if (ret <= 0) {
+            return httpd_resp_send_500(req);
+        }
+        received += ret;
+    }
+    buf[received] = '\0';
+
+    cJSON *root = cJSON_Parse(buf);
+    if (!root || !cJSON_IsObject(root)) {
+        if (root) cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+    }
+
+    cJSON *enabled_json = cJSON_GetObjectItem(root, "enabled");
+    cJSON *host_json = cJSON_GetObjectItem(root, "host");
+    cJSON *port_json = cJSON_GetObjectItem(root, "port");
+    cJSON *tls_json = cJSON_GetObjectItem(root, "use_tls");
+    cJSON *prefix_json = cJSON_GetObjectItem(root, "prefix");
+    cJSON *client_id_json = cJSON_GetObjectItem(root, "client_id");
+    cJSON *user_json = cJSON_GetObjectItem(root, "username");
+    cJSON *pass_json = cJSON_GetObjectItem(root, "password");
+    cJSON *clear_pass_json = cJSON_GetObjectItem(root, "clear_password");
+
+    bool enabled = cJSON_IsBool(enabled_json) ? cJSON_IsTrue(enabled_json) : true;
+    std::string host = (cJSON_IsString(host_json) && host_json->valuestring) ? host_json->valuestring : "";
+    int port = cJSON_IsNumber(port_json) ? port_json->valueint : 1883;
+    bool use_tls = cJSON_IsBool(tls_json) ? cJSON_IsTrue(tls_json) : (port == 8883);
+
+    if (port < 1 || port > 65535 || host.size() > 128 || (enabled && host.empty())) {
+        cJSON_Delete(root);
+        httpd_resp_set_type(req, "application/json; charset=utf-8");
+        return httpd_resp_send(req, "{\"status\":\"error\",\"message\":\"Invalid host or port\"}",
+                               HTTPD_RESP_USE_STRLEN);
+    }
+
+    {
+        Settings settings("remote_mqtt", true);
+        settings.SetBool("enabled", enabled);
+        settings.SetString("host", host);
+        settings.SetInt("port", port);
+        settings.SetBool("use_tls", use_tls);
+
+        if (cJSON_IsString(user_json) && user_json->valuestring) {
+            std::string user(user_json->valuestring);
+            if (user.size() > 64) user.resize(64);
+            settings.SetString("username", user);
+        }
+
+        if (cJSON_IsBool(clear_pass_json) && cJSON_IsTrue(clear_pass_json)) {
+            settings.EraseKey("password");
+        } else if (cJSON_IsString(pass_json) && pass_json->valuestring &&
+                   pass_json->valuestring[0] != '\0') {
+            std::string pass(pass_json->valuestring);
+            if (pass.size() > 64) pass.resize(64);
+            settings.SetString("password", pass);
+        }
+
+        if (cJSON_IsString(prefix_json) && prefix_json->valuestring) {
+            std::string prefix(prefix_json->valuestring);
+            while (!prefix.empty() && (prefix.front() == '/' || prefix.front() == ' ')) {
+                prefix.erase(prefix.begin());
+            }
+            while (!prefix.empty() && (prefix.back() == '/' || prefix.back() == ' ')) {
+                prefix.pop_back();
+            }
+            if (prefix.size() > 64) prefix.resize(64);
+            if (prefix.empty()) {
+                settings.EraseKey("prefix");
+            } else {
+                settings.SetString("prefix", prefix);
+            }
+        }
+
+        if (cJSON_IsString(client_id_json) && client_id_json->valuestring) {
+            std::string cid(client_id_json->valuestring);
+            if (cid.size() > 64) cid.resize(64);
+            if (cid.empty()) {
+                settings.EraseKey("client_id");
+            } else {
+                settings.SetString("client_id", cid);
+            }
+        }
+    }
+
+    cJSON_Delete(root);
+    Board::GetInstance().ReloadRemoteMqtt();
+
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+}
+
 void WebServer::Start() {
     if (server_ != nullptr) return;
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 24;
+    config.max_uri_handlers = 28;
     config.lru_purge_enable = true;
     
     ESP_LOGI(TAG, "Starting web server on port: '%d'", config.server_port);
@@ -1079,6 +1329,12 @@ void WebServer::Start() {
 
         httpd_uri_t uri_control = { .uri = "/control", .method = HTTP_POST, .handler = ControlPostHandler, .user_ctx = NULL };
         httpd_register_uri_handler(server_, &uri_control);
+
+        httpd_uri_t uri_mqtt_get = { .uri = "/api/mqtt", .method = HTTP_GET, .handler = MqttGetHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_mqtt_get);
+
+        httpd_uri_t uri_mqtt_post = { .uri = "/api/mqtt", .method = HTTP_POST, .handler = MqttPostHandler, .user_ctx = NULL };
+        httpd_register_uri_handler(server_, &uri_mqtt_post);
     } else {
         ESP_LOGE(TAG, "Error starting server!");
     }

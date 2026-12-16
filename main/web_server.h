@@ -39,6 +39,8 @@ private:
     static esp_err_t ChatHistoryGetHandler(httpd_req_t *req);
     static esp_err_t ChassisPostHandler(httpd_req_t *req);
     static esp_err_t ControlPostHandler(httpd_req_t *req);
+    static esp_err_t MqttGetHandler(httpd_req_t *req);
+    static esp_err_t MqttPostHandler(httpd_req_t *req);
 };
 
 #endif // WEB_SERVER_H

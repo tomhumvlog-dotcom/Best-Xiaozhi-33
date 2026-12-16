@@ -91,6 +91,11 @@ public:
         (void)on;
         return false;
     }
+    virtual int GetObstacleDistanceCm() const { return -1; }
+    virtual void ReloadRemoteMqtt() {}
+    virtual std::string GetRemoteMqttStatusJson() const {
+        return "{\"supported\":false}";
+    }
 };
 
 #define DECLARE_BOARD(BOARD_CLASS_NAME) \

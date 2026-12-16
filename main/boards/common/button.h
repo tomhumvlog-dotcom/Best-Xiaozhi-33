@@ -16,7 +16,7 @@ public:
 
     void OnPressDown(std::function<void()> callback);
     void OnPressUp(std::function<void()> callback);
-    void OnLongPress(std::function<void()> callback);
+    void OnLongPress(std::function<void()> callback, uint16_t press_time_ms = 0);
     void OnClick(std::function<void()> callback);
     void OnDoubleClick(std::function<void()> callback);
     void OnMultipleClick(std::function<void()> callback, uint8_t click_count = 3);
