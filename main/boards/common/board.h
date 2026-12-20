@@ -91,6 +91,9 @@ public:
         (void)on;
         return false;
     }
+    virtual bool IsLightOn() const { return false; }
+    virtual int GetLightBlinkMs() const { return 500; }
+    virtual void RequestWifiConfigMode() {}
     virtual int GetObstacleDistanceCm() const { return -1; }
     virtual void ReloadRemoteMqtt() {}
     virtual std::string GetRemoteMqttStatusJson() const {

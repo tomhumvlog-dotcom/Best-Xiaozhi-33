@@ -1,0 +1,1467 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Xiaozhi Remote Control - App HTML Dashboard</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Inter', 'sans-serif'] },
+                    colors: {
+                        brand: { 400: '#22d3ee', 500: '#06b6d4', 600: '#0891b2', 900: '#164e63' },
+                        pastel: { pink: '#FFD6E0', lavender: '#E4D4F4', mint: '#C9F0E1', yellow: '#FFF3C4' }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body { -webkit-tap-highlight-color: transparent; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #030712; }
+        ::-webkit-scrollbar-thumb { background: #1f2937; border-radius: 3px; }
+        .tab-active { color: #22d3ee; background: rgba(22, 78, 99, 0.35); border-color: rgba(34, 211, 238, 0.35); }
+    </style>
+</head>
+<body class="bg-gray-950 text-gray-200 font-sans min-h-screen flex flex-col">
+
+    <!-- Header Bar -->
+    <header class="bg-gray-900 border-b border-gray-800 sticky top-0 z-30">
+        <div class="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+            <div class="flex items-center space-x-3">
+                <div class="p-2 rounded-xl bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+                    <i class="fa-solid fa-robot text-xl"></i>
+                </div>
+                <div>
+                    <div class="text-white font-bold tracking-wide leading-tight">XIAOZHI <span class="text-cyan-400">REMOTE APP</span></div>
+                    <div id="header-prefix" class="text-xs text-gray-400 font-mono">Chưa kết nối</div>
+                </div>
+            </div>
+            <div class="flex items-center space-x-2">
+                <span id="broker-badge" class="text-xs px-2.5 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700">Broker: Ngắt</span>
+                <span id="device-badge" class="text-xs px-2.5 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700">Robot: --</span>
+                <button onclick="toggleConfigModal()" class="p-2 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700" title="Cài đặt MQTT">
+                    <i class="fa-solid fa-gear"></i>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Container -->
+    <main class="flex-1 max-w-4xl w-full mx-auto px-4 py-4 space-y-4">
+
+        <!-- Quick Connection Banner -->
+        <div id="connect-banner" class="bg-gray-900 border border-cyan-500/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
+            <div class="text-sm">
+                <div class="text-white font-semibold">Kết nối điều khiển qua MQTT Broker</div>
+                <div class="text-gray-400 text-xs mt-0.5">Nhập <span class="text-cyan-400 font-mono">Topic Prefix</span> (VD: <span class="font-mono">xiaozhi/a1b2c3</span>)</div>
+            </div>
+            <div class="flex items-center gap-2">
+                <input id="quick-prefix" type="text" placeholder="xiaozhi/xxxxxx" class="bg-gray-800 border border-gray-700 rounded-xl px-3.5 py-2 text-sm text-white font-mono w-44 focus:outline-none focus:border-cyan-500">
+                <button onclick="quickConnect()" class="bg-cyan-600 hover:bg-cyan-500 text-white text-sm font-medium px-4 py-2 rounded-xl whitespace-nowrap shadow-lg shadow-cyan-900/30">
+                    <i class="fa-solid fa-plug mr-1"></i> Kết nối
+                </button>
+            </div>
+        </div>
+
+        <!-- Telemetry Cards -->
+        <div class="grid grid-cols-2 md:grid-cols-5 gap-2.5">
+            <div class="bg-gray-900 border border-gray-800 rounded-xl p-3.5 shadow">
+                <div class="text-[11px] text-gray-400 font-medium">Trạng thái</div>
+                <div id="st-state" class="text-sm font-bold text-white mt-1 truncate">--</div>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 rounded-xl p-3.5 shadow">
+                <div class="text-[11px] text-gray-400 font-medium">Pin / Nguồn</div>
+                <div id="st-battery" class="text-sm font-bold text-white mt-1">--</div>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 rounded-xl p-3.5 shadow">
+                <div class="text-[11px] text-gray-400 font-medium">IP Nội bộ</div>
+                <div id="st-ip" class="text-sm font-bold text-white font-mono mt-1 truncate">--</div>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 rounded-xl p-3.5 shadow">
+                <div class="text-[11px] text-gray-400 font-medium">Đèn (Nhấp nháy)</div>
+                <div id="st-light" class="text-sm font-bold text-white mt-1">--</div>
+            </div>
+            <div class="bg-gray-900 border border-gray-800 rounded-xl p-3.5 shadow col-span-2 md:col-span-1">
+                <div class="text-[11px] text-gray-400 font-medium">Uptime / RAM</div>
+                <div id="st-uptime" class="text-sm font-bold text-white mt-1">--</div>
+            </div>
+        </div>
+
+        <!-- Navigation Tabs -->
+        <div class="flex overflow-x-auto gap-2 pb-1 scrollbar-none">
+            <button class="tab-btn tab-active px-4 py-2 rounded-xl text-sm font-medium border border-transparent whitespace-nowrap" data-tab="tab-drive">
+                <i class="fa-solid fa-gamepad mr-1.5"></i> Điều khiển xe
+            </button>
+            <button class="tab-btn px-4 py-2 rounded-xl text-sm font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800 whitespace-nowrap" data-tab="tab-chat">
+                <i class="fa-solid fa-comments mr-1.5"></i> Chat & Cảm xúc
+            </button>
+            <button class="tab-btn px-4 py-2 rounded-xl text-sm font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800 whitespace-nowrap" data-tab="tab-webcam">
+                <i class="fa-solid fa-camera mr-1.5"></i> Webcam & AI
+            </button>
+            <button class="tab-btn px-4 py-2 rounded-xl text-sm font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800 whitespace-nowrap" data-tab="tab-audio">
+                <i class="fa-solid fa-music mr-1.5"></i> Âm thanh & Nhạc
+            </button>
+            <button class="tab-btn px-4 py-2 rounded-xl text-sm font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800 whitespace-nowrap" data-tab="tab-schedule">
+                <i class="fa-solid fa-calendar-check mr-1.5"></i> Lịch biểu
+            </button>
+            <button class="tab-btn px-4 py-2 rounded-xl text-sm font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800 whitespace-nowrap" data-tab="tab-system">
+                <i class="fa-solid fa-terminal mr-1.5"></i> Hệ thống & Log
+            </button>
+        </div>
+
+        <!-- TAB 1: Drive & Quick Actions -->
+        <section id="tab-drive" class="tab-panel grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-xl">
+                <div class="flex items-center justify-between mb-4">
+                    <h2 class="text-sm font-bold text-white uppercase tracking-wider">🎮 Di chuyển xe (Chassis)</h2>
+                    <div class="flex items-center space-x-2 text-xs text-gray-400">
+                        <span>Thời lượng:</span>
+                        <select id="chassis-duration" class="bg-gray-800 border border-gray-700 rounded-lg px-2 py-1 text-white">
+                            <option value="300">0.3s</option>
+                            <option value="500">0.5s</option>
+                            <option value="1000" selected>1s</option>
+                            <option value="2000">2s</option>
+                            <option value="5000">5s</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="grid grid-cols-3 gap-3 max-w-xs mx-auto select-none">
+                    <button onclick="sendChassis('wiggle')" class="bg-purple-600/20 text-purple-300 border border-purple-500/30 active:scale-95 py-3 rounded-xl flex flex-col items-center text-xs font-semibold">
+                        <i class="fa-solid fa-face-laugh-wink text-lg mb-1"></i> Lắc lư
+                    </button>
+                    <button onclick="sendChassis('forward')" class="bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 active:scale-95 py-4 rounded-xl flex flex-col items-center text-sm font-semibold">
+                        <i class="fa-solid fa-arrow-up text-xl mb-1"></i> Tiến
+                    </button>
+                    <button onclick="sendChassis('turn_around')" class="bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 active:scale-95 py-3 rounded-xl flex flex-col items-center text-xs font-semibold">
+                        <i class="fa-solid fa-rotate-right text-lg mb-1"></i> Quay 360°
+                    </button>
+                    <button onclick="sendChassis('left')" class="bg-sky-600/20 text-sky-300 border border-sky-500/30 active:scale-95 py-4 rounded-xl flex flex-col items-center text-sm font-semibold">
+                        <i class="fa-solid fa-arrow-left text-xl mb-1"></i> Trái
+                    </button>
+                    <button onclick="sendChassis('stop')" class="bg-red-600/20 text-red-300 border border-red-500/30 active:scale-95 py-4 rounded-xl flex flex-col items-center text-sm font-semibold">
+                        <i class="fa-solid fa-stop text-xl mb-1"></i> Dừng
+                    </button>
+                    <button onclick="sendChassis('right')" class="bg-sky-600/20 text-sky-300 border border-sky-500/30 active:scale-95 py-4 rounded-xl flex flex-col items-center text-sm font-semibold">
+                        <i class="fa-solid fa-arrow-right text-xl mb-1"></i> Phải
+                    </button>
+                    <div></div>
+                    <button onclick="sendChassis('backward')" class="bg-amber-600/20 text-amber-300 border border-amber-500/30 active:scale-95 py-4 rounded-xl flex flex-col items-center text-sm font-semibold">
+                        <i class="fa-solid fa-arrow-down text-xl mb-1"></i> Lùi
+                    </button>
+                    <div></div>
+                </div>
+            </div>
+
+            <div class="bg-gray-900 border border-gray-800 rounded-2xl p-5 flex flex-col justify-between space-y-4 shadow-xl">
+                <div>
+                    <div class="flex items-center justify-between mb-3 gap-2">
+                        <h2 class="text-sm font-bold text-white uppercase tracking-wider">⚡ Đèn nhấp nháy, Còi & Thao tác nhanh</h2>
+                        <select id="lamp-blink-ms" class="bg-gray-800 border border-gray-700 rounded-lg px-2 py-1 text-xs text-white">
+                            <option value="250">250ms</option>
+                            <option value="500" selected>500ms</option>
+                            <option value="1000">1000ms</option>
+                        </select>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <button onclick="sendLight(true)" class="bg-yellow-500/20 text-yellow-300 border border-yellow-500/30 hover:bg-yellow-500/30 py-3 rounded-xl font-medium text-xs flex items-center justify-center">
+                            <i class="fa-solid fa-lightbulb mr-2"></i> Bật nhấp nháy
+                        </button>
+                        <button onclick="sendLight(false)" class="bg-gray-800 text-gray-300 border border-gray-700 hover:bg-gray-700 py-3 rounded-xl font-medium text-xs flex items-center justify-center">
+                            <i class="fa-regular fa-lightbulb mr-2"></i> Tắt đèn
+                        </button>
+                        <button onclick="sendCmd({cmd:'horn'})" class="bg-orange-500/20 text-orange-300 border border-orange-500/30 hover:bg-orange-500/30 py-3 rounded-xl font-medium text-xs flex items-center justify-center">
+                            <i class="fa-solid fa-bullhorn mr-2"></i> Bấm còi
+                        </button>
+                        <button onclick="sendCmd({cmd:'chat_toggle'})" class="bg-cyan-600/20 text-cyan-400 border border-cyan-500/30 hover:bg-cyan-600/30 py-3 rounded-xl font-medium text-xs flex items-center justify-center">
+                            <i class="fa-solid fa-microphone mr-2"></i> Đánh thức Mic
+                        </button>
+                        <button onclick="sendCmd({cmd:'stop_audio'})" class="bg-red-600/20 text-red-300 border border-red-500/30 hover:bg-red-600/30 py-3 rounded-xl font-medium text-xs flex items-center justify-center">
+                            <i class="fa-solid fa-volume-xmark mr-2"></i> Dừng tiếng
+                        </button>
+                        <button onclick="sendCmd({cmd:'ping'})" class="bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/30 py-3 rounded-xl font-medium text-xs flex items-center justify-center">
+                            <i class="fa-solid fa-rotate mr-2"></i> Cập nhật
+                        </button>
+                    </div>
+                </div>
+                <div class="pt-3 border-t border-gray-800">
+                    <div class="flex justify-between text-xs mb-1.5">
+                        <span class="text-gray-300 font-medium">Âm lượng nhanh</span>
+                        <span id="quick-vol-label" class="text-cyan-400 font-mono">50%</span>
+                    </div>
+                    <input id="quick-vol" type="range" min="0" max="100" value="50" oninput="document.getElementById('quick-vol-label').innerText=this.value+'%'" onchange="setVolume(this.value)" class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-cyan-500">
+                </div>
+            </div>
+        </section>
+
+        <!-- TAB 2: Chat & Emotion -->
+        <section id="tab-chat" class="tab-panel hidden grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="md:col-span-2 bg-gray-900 border border-gray-800 rounded-2xl p-5 flex flex-col shadow-xl">
+                <div class="flex items-center justify-between mb-3">
+                    <h2 class="text-sm font-bold text-white uppercase tracking-wider">💬 Trò chuyện từ xa</h2>
+                    <button onclick="sendCmd({cmd:'chat_history'})" class="text-xs px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700">
+                        <i class="fa-solid fa-clock-rotate-left mr-1"></i> Tải lịch sử
+                    </button>
+                </div>
+                <div id="chat-box" class="bg-gray-950 border border-gray-800 rounded-xl p-3 h-64 overflow-y-auto flex flex-col space-y-2.5 mb-3">
+                    <div class="text-gray-500 text-center text-xs my-auto">Nhấn "Tải lịch sử" hoặc gửi tin nhắn bên dưới</div>
+                </div>
+                <div class="flex gap-2">
+                    <input id="chat-input" type="text" placeholder="Nhập câu muốn XiaoZhi trả lời..." onkeydown="if(event.key==='Enter') sendChatText()" class="flex-1 bg-gray-800 border border-gray-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-500">
+                    <button onclick="sendChatText()" class="bg-cyan-600 hover:bg-cyan-500 text-white px-4 py-2.5 rounded-xl text-sm font-medium shadow-lg shadow-cyan-900/30">
+                        <i class="fa-solid fa-paper-plane"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div class="bg-gray-900 border border-gray-800 rounded-2xl p-5 space-y-4 shadow-xl">
+                <h2 class="text-sm font-bold text-white uppercase tracking-wider">🎨 Màn hình & Cảm xúc</h2>
+                <div>
+                    <div class="text-xs text-gray-400 mb-2">Chế độ hiển thị OLED</div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button onclick="sendCmd({cmd:'display_mode', mode:'animated', interval_ms:4000})" class="bg-blue-600/20 text-blue-300 border border-blue-500/30 py-2.5 rounded-xl text-xs">
+                            <i class="fa-solid fa-eye mr-1"></i> Sinh động
+                        </button>
+                        <button onclick="sendCmd({cmd:'display_mode', mode:'default'})" class="bg-gray-800 text-gray-300 border border-gray-700 py-2.5 rounded-xl text-xs">
+                            <i class="fa-solid fa-image mr-1"></i> Mặc định
+                        </button>
+                    </div>
+                </div>
+                <div>
+                    <div class="text-xs text-gray-400 mb-2">Đổi cảm xúc</div>
+                    <div class="grid grid-cols-2 gap-2 text-xs">
+                        <button onclick="sendEmotion('neutral')" class="bg-gray-800 hover:bg-gray-700 py-2 rounded-xl border border-gray-700">😐 Bình thường</button>
+                        <button onclick="sendEmotion('happy')" class="bg-gray-800 hover:bg-gray-700 py-2 rounded-xl border border-gray-700">😄 Vui vẻ</button>
+                        <button onclick="sendEmotion('sad')" class="bg-gray-800 hover:bg-gray-700 py-2 rounded-xl border border-gray-700">😢 Buồn</button>
+                        <button onclick="sendEmotion('angry')" class="bg-gray-800 hover:bg-gray-700 py-2 rounded-xl border border-gray-700">😠 Tức giận</button>
+                        <button onclick="sendEmotion('sleepy')" class="bg-gray-800 hover:bg-gray-700 py-2 rounded-xl border border-gray-700">😴 Buồn ngủ</button>
+                        <button onclick="sendEmotion('loving')" class="bg-gray-800 hover:bg-gray-700 py-2 rounded-xl border border-gray-700">😍 Yêu thích</button>
+                        <button onclick="sendEmotion('surprised')" class="bg-gray-800 hover:bg-gray-700 py-2 rounded-xl border border-gray-700">😲 Ngạc nhiên</button>
+                        <button onclick="sendEmotion('thinking')" class="bg-gray-800 hover:bg-gray-700 py-2 rounded-xl border border-gray-700">🤔 Suy nghĩ</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- TAB 2.5: Webcam & Vision AI -->
+        <section id="tab-webcam" class="tab-panel hidden grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="md:col-span-2 bg-gray-900 border border-gray-800 rounded-2xl p-5 space-y-4 shadow-xl">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h2 class="text-sm font-bold text-white uppercase tracking-wider">📷 Webcam & Nhận diện ảnh (xiaozhi-vl)</h2>
+                    <div class="flex items-center gap-2">
+                        <span id="cam-status-badge" class="text-[11px] px-2.5 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700">Camera: Tắt</span>
+                        <span id="api-status-badge" class="text-[11px] px-2.5 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700">API: --</span>
+                    </div>
+                </div>
+
+                <!-- Video Preview -->
+                <div class="relative bg-gray-950 border border-gray-800 rounded-2xl overflow-hidden aspect-video flex items-center justify-center">
+                    <video id="webcam-video" autoplay playsinline muted class="w-full h-full object-cover hidden"></video>
+                    <canvas id="webcam-canvas" class="hidden"></canvas>
+                    <div id="webcam-placeholder" class="text-center p-6 text-gray-500">
+                        <i class="fa-solid fa-video-slash text-3xl mb-2 block"></i>
+                        <div class="text-xs">Nhấn <span class="text-cyan-400 font-semibold">Bật Camera</span> để bắt đầu</div>
+                        <div class="text-[11px] text-gray-600 mt-1">Nếu mở bằng <span class="font-mono">file://</span> mà trình duyệt chặn camera, hãy mở qua <span class="font-mono">http://127.0.0.1</span></div>
+                    </div>
+                    <div id="webcam-loading" class="hidden absolute inset-0 bg-black/60 flex items-center justify-center">
+                        <div class="bg-gray-900 border border-cyan-500/40 rounded-xl px-4 py-2.5 text-xs text-cyan-300 flex items-center gap-2">
+                            <i class="fa-solid fa-spinner fa-spin"></i> Đang gửi ảnh lên API nhận diện...
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Camera Controls -->
+                <div class="flex flex-wrap gap-2">
+                    <button id="btn-cam-start" onclick="startWebcam()" class="bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/30 px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center">
+                        <i class="fa-solid fa-video mr-1.5"></i> Bật Camera
+                    </button>
+                    <button id="btn-cam-stop" onclick="stopWebcam()" class="hidden bg-red-600/20 text-red-300 border border-red-500/30 hover:bg-red-600/30 px-4 py-2.5 rounded-xl text-xs font-semibold flex items-center">
+                        <i class="fa-solid fa-video-slash mr-1.5"></i> Tắt Camera
+                    </button>
+                    <button onclick="switchCamera()" class="bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700 px-3.5 py-2.5 rounded-xl text-xs flex items-center" title="Đổi camera trước/sau">
+                        <i class="fa-solid fa-camera-rotate mr-1.5"></i> Đổi cam
+                    </button>
+                    <button id="btn-capture-detect" onclick="captureAndDetect()" class="flex-1 min-w-[160px] bg-cyan-600 hover:bg-cyan-500 text-white px-4 py-2.5 rounded-xl text-xs font-semibold shadow-lg shadow-cyan-900/30 flex items-center justify-center">
+                        <i class="fa-solid fa-wand-magic-sparkles mr-1.5"></i> Chụp & Mô tả ảnh
+                    </button>
+                </div>
+
+                <!-- Detection Result -->
+                <div class="bg-gray-950 border border-gray-800 rounded-xl p-4 space-y-2.5">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="text-xs font-semibold text-gray-300">Kết quả mô tả từ AI</span>
+                        <span id="detect-meta" class="text-[11px] text-gray-500 font-mono"></span>
+                    </div>
+                    <div id="detect-result" class="text-sm text-white min-h-[2.5rem] leading-relaxed">
+                        <span class="text-gray-500 text-xs">Chưa có kết quả nhận diện.</span>
+                    </div>
+                    <div class="flex flex-wrap gap-2 pt-1">
+                        <button onclick="sendLastDescriptionToXiaozhi()" class="bg-cyan-600/20 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-600/30 px-3.5 py-2 rounded-xl text-xs font-medium flex items-center">
+                            <i class="fa-solid fa-volume-high mr-1.5"></i> Đọc trên Xiaozhi (TTS)
+                        </button>
+                        <button onclick="previewLastTts()" class="bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700 px-3.5 py-2 rounded-xl text-xs flex items-center" title="Nghe thử trên trình duyệt">
+                            <i class="fa-solid fa-headphones mr-1.5"></i> Nghe thử
+                        </button>
+                        <button onclick="copyLastDescription()" class="bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700 px-3.5 py-2 rounded-xl text-xs flex items-center">
+                            <i class="fa-regular fa-copy mr-1.5"></i> Sao chép
+                        </button>
+                    </div>
+                    <audio id="tts-preview-player" controls class="w-full h-8 hidden mt-1"></audio>
+                </div>
+            </div>
+
+            <!-- Settings & Snapshot History -->
+            <div class="bg-gray-900 border border-gray-800 rounded-2xl p-5 space-y-4 shadow-xl flex flex-col">
+                <h2 class="text-sm font-bold text-white uppercase tracking-wider">⚙️ Cấu hình Vision API</h2>
+
+                <div class="space-y-3 text-xs">
+                    <div>
+                        <label class="text-gray-400 block mb-1">URL API xiaozhi-vl</label>
+                        <div class="flex gap-1.5">
+                            <input id="vision-api-url" type="text" value="http://127.0.0.1:8000" onchange="saveVisionConfig()" class="flex-1 min-w-0 bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+                            <button onclick="checkVisionApi()" class="bg-gray-800 hover:bg-gray-700 text-cyan-400 border border-gray-700 px-3 py-2 rounded-xl whitespace-nowrap" title="Kiểm tra /health">
+                                <i class="fa-solid fa-stethoscope"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="text-gray-400 block mb-1">Chế độ gửi cho Xiaozhi</label>
+                        <select id="vision-send-mode" onchange="saveVisionConfig()" class="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500">
+                            <option value="tts_play" selected>Phát giọng đọc TTS (cmd: play .ogg)</option>
+                            <option value="chat_text">Gửi văn bản (cmd: chat_text)</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="text-gray-400 block mb-1">Giọng đọc tiếng Việt (TTS)</label>
+                        <select id="vision-tts-voice" onchange="saveVisionConfig()" class="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500">
+                            <option value="gtts" selected>Google TTS (vi-VN - Ổn định)</option>
+                            <option value="vi-VN-HoaiMyNeural">Edge Nữ - Hoài My (fallback gTTS)</option>
+                            <option value="vi-VN-NamMinhNeural">Edge Nam - Nam Minh (fallback gTTS)</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label class="text-gray-400 block mb-1">X-API-Key (tùy chọn)</label>
+                        <input id="vision-api-key" type="password" onchange="saveVisionConfig()" placeholder="Khớp VLM_API_KEY" class="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+                    </div>
+
+                    <div>
+                        <label class="text-gray-400 block mb-1">URL LAN để Xiaozhi tải .ogg</label>
+                        <div class="flex gap-1.5">
+                            <input id="vision-lan-url" type="text" value="" onchange="saveVisionConfig()" placeholder="Nhấn nút dò IP LAN" class="flex-1 min-w-0 bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-cyan-500">
+                            <button onclick="detectLanUrl()" class="bg-gray-800 hover:bg-gray-700 text-cyan-400 border border-gray-700 px-3 py-2 rounded-xl whitespace-nowrap" title="Tự lấy IP LAN từ API">
+                                <i class="fa-solid fa-network-wired"></i>
+                            </button>
+                        </div>
+                        <div class="text-[10px] text-gray-500 mt-1">Chạy uvicorn với <span class="font-mono text-gray-400">--host 0.0.0.0</span> để robot truy cập được.</div>
+                    </div>
+
+                    <label class="flex items-center gap-2 cursor-pointer select-none">
+                        <input id="vision-auto-rpc" type="checkbox" checked onchange="saveVisionConfig()" class="w-4 h-4 rounded accent-cyan-500">
+                        <span class="text-gray-300">Tự trả lời MCP <span class="font-mono text-cyan-400">vision/request</span></span>
+                    </label>
+
+                    <div>
+                        <label class="text-gray-400 block mb-1">Tiền tố tin nhắn gửi Xiaozhi</label>
+                        <input id="vision-msg-prefix" type="text" value="Qua camera mình thấy: " onchange="saveVisionConfig()" placeholder="Để trống nếu gửi trực tiếp" class="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500">
+                    </div>
+
+                    <label class="flex items-center gap-2 cursor-pointer select-none pt-1">
+                        <input id="vision-auto-send" type="checkbox" checked onchange="saveVisionConfig()" class="w-4 h-4 rounded accent-cyan-500">
+                        <span class="text-gray-300">Tự động gửi qua MQTT sau khi nhận diện</span>
+                    </label>
+
+                    <div>
+                        <label class="text-gray-400 block mb-1">Chụp tự động theo chu kỳ</label>
+                        <select id="vision-auto-interval" onchange="updateAutoCapture()" class="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-cyan-500">
+                            <option value="0" selected>Tắt (chụp thủ công)</option>
+                            <option value="5">Mỗi 5 giây</option>
+                            <option value="10">Mỗi 10 giây</option>
+                            <option value="30">Mỗi 30 giây</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Last Snapshot Preview -->
+                <div class="pt-3 border-t border-gray-800">
+                    <div class="text-xs text-gray-400 mb-2">Ảnh chụp gần nhất</div>
+                    <div class="bg-gray-950 border border-gray-800 rounded-xl overflow-hidden aspect-video flex items-center justify-center">
+                        <img id="last-snapshot-img" alt="Ảnh chụp gần nhất" class="w-full h-full object-cover hidden">
+                        <span id="last-snapshot-empty" class="text-[11px] text-gray-600">Chưa có ảnh</span>
+                    </div>
+                </div>
+
+                <!-- History -->
+                <div class="pt-3 border-t border-gray-800 flex-1 flex flex-col min-h-0">
+                    <div class="flex items-center justify-between mb-2">
+                        <span class="text-xs text-gray-400">Lịch sử nhận diện</span>
+                        <button onclick="document.getElementById('detect-history').innerHTML=''" class="text-[11px] text-gray-500 hover:text-white">Xóa</button>
+                    </div>
+                    <div id="detect-history" class="space-y-2 max-h-40 overflow-y-auto pr-1 text-[11px]"></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- TAB 3: Audio & Music -->
+        <section id="tab-audio" class="tab-panel hidden bg-gray-900 border border-gray-800 rounded-2xl p-5 space-y-5 shadow-xl">
+            <div>
+                <div class="flex justify-between mb-2">
+                    <label class="text-sm font-medium text-gray-300">Âm lượng loa</label>
+                    <span id="audio-vol-label" class="text-sm text-pink-400 font-mono">50%</span>
+                </div>
+                <input id="audio-vol" type="range" min="0" max="100" value="50" oninput="document.getElementById('audio-vol-label').innerText=this.value+'%'" onchange="setVolume(this.value)" class="w-full h-2 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-pink-500">
+            </div>
+
+            <div class="pt-4 border-t border-gray-800">
+                <h3 class="text-white font-medium mb-2 text-xs uppercase tracking-wider">Phát nhạc từ URL (OGG / Opus)</h3>
+                <div class="flex flex-col sm:flex-row gap-2">
+                    <input id="music-url" type="text" placeholder="https://raw.githubusercontent.com/.../song.ogg" class="flex-1 bg-gray-800 border border-gray-700 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-cyan-500">
+                    <button onclick="playMusicUrl()" class="bg-cyan-600 hover:bg-cyan-500 text-white px-4 py-2 rounded-xl text-sm font-medium"><i class="fa-solid fa-play mr-1"></i> Phát</button>
+                    <button onclick="sendCmd({cmd:'stop_audio'})" class="bg-gray-700 hover:bg-gray-600 text-white px-4 py-2 rounded-xl text-sm font-medium"><i class="fa-solid fa-stop mr-1"></i> Dừng</button>
+                </div>
+            </div>
+
+            <div class="pt-4 border-t border-gray-800">
+                <h3 class="text-white font-medium mb-2 text-xs uppercase tracking-wider">Kho nhạc GitHub (tomhumvlog-dotcom/xiaozhi-music)</h3>
+                <div class="flex gap-2">
+                    <select id="github-songs" class="flex-1 bg-gray-800 border border-gray-700 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-cyan-500">
+                        <option value="">Đang tải danh sách...</option>
+                    </select>
+                    <button onclick="playGithubSong()" class="bg-cyan-600 hover:bg-cyan-500 text-white px-4 py-2 rounded-xl text-sm font-medium"><i class="fa-solid fa-play"></i></button>
+                </div>
+            </div>
+        </section>
+
+        <!-- TAB 4: Schedule -->
+        <section id="tab-schedule" class="tab-panel hidden bg-gray-900 border border-gray-800 rounded-2xl p-5 space-y-4 shadow-xl">
+            <div class="flex items-center justify-between">
+                <h2 class="text-sm font-bold text-white uppercase tracking-wider">📅 Lịch nhắc nhở</h2>
+                <button onclick="sendCmd({cmd:'schedule_list'})" class="text-xs px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-300 border border-gray-700">
+                    <i class="fa-solid fa-rotate mr-1"></i> Tải danh sách
+                </button>
+            </div>
+
+            <div class="bg-gray-950 border border-gray-800 rounded-xl p-3.5 grid grid-cols-1 md:grid-cols-12 gap-2.5">
+                <input id="sched-title" type="text" placeholder="Nội dung nhắc nhở..." class="md:col-span-5 bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-sm text-white">
+                <input id="sched-time" type="datetime-local" class="md:col-span-4 bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-sm text-white">
+                <select id="sched-repeat" class="md:col-span-2 bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-sm text-white">
+                    <option value="once">Một lần</option>
+                    <option value="daily">Hàng ngày</option>
+                    <option value="weekly">Hàng tuần</option>
+                </select>
+                <button onclick="addSchedule()" class="md:col-span-1 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl py-2 text-sm font-medium">Thêm</button>
+            </div>
+
+            <div id="schedule-list" class="space-y-2">
+                <div class="text-gray-500 text-xs text-center py-6 border border-dashed border-gray-800 rounded-xl">Nhấn "Tải danh sách" để xem lịch biểu trên mạch</div>
+            </div>
+        </section>
+
+        <!-- TAB 5: System & Log -->
+        <section id="tab-system" class="tab-panel hidden space-y-4">
+            <div class="bg-gray-900 border border-gray-800 rounded-2xl p-5 flex flex-wrap gap-3 items-center justify-between shadow-xl">
+                <div>
+                    <h2 class="text-sm font-bold text-white uppercase tracking-wider">💻 Hệ thống & Thiết bị</h2>
+                    <p class="text-xs text-gray-400">Quản lý từ xa qua MQTT</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <button onclick="sendCmd({cmd:'wifi_scan'})" class="bg-gray-800 hover:bg-gray-700 text-cyan-300 border border-gray-700 px-3 py-2 rounded-xl text-xs">
+                        <i class="fa-solid fa-magnifying-glass mr-1"></i> Quét Wi-Fi
+                    </button>
+                    <button onclick="sendCmd({cmd:'wifi_list'})" class="bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 px-3 py-2 rounded-xl text-xs">
+                        <i class="fa-solid fa-wifi mr-1"></i> Wi-Fi đã lưu
+                    </button>
+                    <button onclick="if(confirm('Mở hotspot Xiaozhi-XXXX (Offline control tại http://192.168.4.1:8080)?')) sendCmd({cmd:'wifi_config_mode'})" class="bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/30 px-3 py-2 rounded-xl text-xs">
+                        <i class="fa-solid fa-tower-broadcast mr-1"></i> Mở AP / Offline
+                    </button>
+                    <button onclick="if(confirm('Khởi động lại XiaoZhi?')) sendCmd({cmd:'reboot'})" class="bg-red-600/20 hover:bg-red-600/30 text-red-300 border border-red-500/30 px-3 py-2 rounded-xl text-xs">
+                        <i class="fa-solid fa-power-off mr-1"></i> Khởi động lại
+                    </button>
+                </div>
+            </div>
+
+            <div class="bg-gray-900 border border-gray-800 rounded-2xl p-4 space-y-3 shadow-xl">
+                <div class="text-xs font-semibold text-gray-300">Thêm / Chọn Wi-Fi cho thiết bị</div>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <input id="wifi-add-ssid" type="text" placeholder="Tên Wi-Fi (SSID)" class="sm:col-span-5 bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-xs text-white">
+                    <input id="wifi-add-pass" type="password" placeholder="Mật khẩu" class="sm:col-span-5 bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-xs text-white">
+                    <button onclick="addDeviceWifi()" class="sm:col-span-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl py-2 text-xs font-medium">Lưu</button>
+                </div>
+                <div id="wifi-scan-box" class="hidden flex flex-wrap gap-2"></div>
+            </div>
+
+            <div id="wifi-saved-box" class="hidden bg-gray-900 border border-gray-800 rounded-2xl p-4 text-sm shadow-xl">
+                <div class="text-gray-400 text-xs mb-2">Wi-Fi đã lưu trên thiết bị:</div>
+                <div id="wifi-saved-list" class="space-y-2"></div>
+            </div>
+
+            <div class="bg-gray-900 border border-gray-800 rounded-2xl p-5 shadow-xl">
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="text-xs font-bold text-white uppercase tracking-wider">📜 Nhật ký MQTT (Debug)</h3>
+                    <button onclick="document.getElementById('mqtt-log').innerHTML=''" class="text-xs text-gray-400 hover:text-white">Xóa log</button>
+                </div>
+                <div id="mqtt-log" class="bg-gray-950 border border-gray-800 rounded-xl p-3 h-52 overflow-y-auto font-mono text-xs space-y-1 text-gray-300"></div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Settings Modal -->
+    <div id="config-modal" class="fixed inset-0 bg-black/70 z-50 hidden items-center justify-center p-4">
+        <div class="bg-gray-900 border border-gray-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div class="flex items-center justify-between">
+                <h3 class="text-base font-bold text-white">⚙️ Cấu hình kết nối MQTT</h3>
+                <button onclick="toggleConfigModal()" class="text-gray-400 hover:text-white"><i class="fa-solid fa-xmark text-lg"></i></button>
+            </div>
+            <div class="space-y-3 text-sm">
+                <div id="cfg-sec-warn" class="hidden p-2.5 rounded-xl bg-amber-900/30 border border-amber-500/40 text-amber-200 text-xs"></div>
+                <div>
+                    <label class="text-gray-300 block mb-1 text-xs">Preset Broker (Hỗ trợ cả EMQX Cloud & Public)</label>
+                    <select onchange="if(this.value==='emqx_cloud'){document.getElementById('cfg-broker').value='';document.getElementById('cfg-broker').placeholder='wss://xxxxxxxx.emqxsl.com:8084/mqtt';}else if(this.value){document.getElementById('cfg-broker').value=this.value;}" class="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white">
+                        <option value="wss://broker.emqx.io:8084/mqtt">EMQX Public (WSS 8084 - Fallback, nên đặt Token)</option>
+                        <option value="emqx_cloud">EMQX Cloud Serverless (WSS 8084 - Khuyên dùng)</option>
+                        <option value="ws://broker.emqx.io:8083/mqtt">EMQX Public (WS 8083 - Không mã hóa)</option>
+                        <option value="">Tùy chỉnh...</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="text-gray-300 block mb-1 text-xs">WebSocket Broker URL</label>
+                    <input id="cfg-broker" type="text" value="wss://broker.emqx.io:8084/mqtt" class="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white font-mono">
+                </div>
+                <div>
+                    <label class="text-gray-300 block mb-1 text-xs">Topic Prefix của Robot</label>
+                    <div class="flex gap-2">
+                        <input id="cfg-prefix" type="text" placeholder="xz/xxxxxxxxxxxx" class="flex-1 bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white font-mono">
+                        <button type="button" onclick="generateRandomPrefix()" class="px-3 rounded-xl bg-gray-800 border border-gray-700 text-xs text-cyan-300 hover:bg-gray-700">Ngẫu nhiên</button>
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="text-gray-300 block mb-1 text-xs">Username</label>
+                        <input id="cfg-user" type="text" placeholder="Để trống nếu public" class="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white">
+                    </div>
+                    <div>
+                        <label class="text-gray-300 block mb-1 text-xs">Password</label>
+                        <input id="cfg-pass" type="password" placeholder="Để trống nếu public" class="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white">
+                    </div>
+                </div>
+                <div>
+                    <label class="text-gray-300 block mb-1 text-xs">Auth Token / PIN lệnh (khuyên dùng với Public Broker)</label>
+                    <input id="cfg-token" type="password" placeholder="Khớp Auth Token trên ESP32" class="w-full bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 text-white">
+                </div>
+                <label class="flex items-center gap-2 text-xs text-gray-300 cursor-pointer">
+                    <input id="cfg-remember" type="checkbox" class="w-4 h-4 rounded accent-cyan-500">
+                    <span>Lưu mật khẩu / token trên trình duyệt này</span>
+                </label>
+                <div class="flex gap-2">
+                    <button type="button" onclick="copyShareConfigJson()" class="flex-1 bg-gray-800 hover:bg-gray-700 text-cyan-300 border border-gray-700 text-xs py-2 rounded-xl">Copy Config JSON</button>
+                    <button type="button" onclick="document.getElementById('cfg-import-box').classList.toggle('hidden')" class="flex-1 bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 text-xs py-2 rounded-xl">Nhập JSON</button>
+                </div>
+                <div id="cfg-import-box" class="hidden space-y-2">
+                    <textarea id="cfg-import-text" rows="3" placeholder="Dán Config JSON từ ESP32 / Desktop / Android..." class="w-full bg-gray-950 border border-gray-700 rounded-xl p-2 text-xs font-mono text-gray-200"></textarea>
+                    <button type="button" onclick="applyShareConfigJson()" class="bg-cyan-600/30 hover:bg-cyan-600/40 text-cyan-200 border border-cyan-500/40 text-xs px-3 py-1.5 rounded-lg">Áp dụng JSON</button>
+                </div>
+            </div>
+            <div class="flex gap-2 pt-2">
+                <button onclick="saveConfigAndConnect()" class="flex-1 bg-cyan-600 hover:bg-cyan-500 text-white font-medium py-2.5 rounded-xl shadow-lg shadow-cyan-900/30">Lưu & Kết nối</button>
+                <button onclick="disconnectMqtt(); toggleConfigModal();" class="bg-gray-800 hover:bg-gray-700 text-gray-300 font-medium px-4 py-2.5 rounded-xl border border-gray-700">Ngắt</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast-box" class="fixed bottom-5 right-5 z-50 space-y-2"></div>
+
+    <script>
+        let client = null;
+        let isConnected = false;
+        let config = {
+            broker: 'wss://broker.emqx.io:8084/mqtt',
+            prefix: '',
+            username: '',
+            password: '',
+            authToken: '',
+            rememberSecrets: false
+        };
+
+        function loadSavedConfig() {
+            try {
+                const raw = localStorage.getItem('xiaozhi_remote_mqtt');
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    Object.assign(config, parsed);
+                    if (!parsed.rememberSecrets) {
+                        config.password = '';
+                        config.authToken = '';
+                    }
+                }
+            } catch (e) {}
+
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('broker')) config.broker = params.get('broker');
+            if (params.get('prefix')) config.prefix = params.get('prefix').replace(/^\/+|\/+$/g, '');
+
+            document.getElementById('cfg-broker').value = config.broker;
+            document.getElementById('cfg-prefix').value = config.prefix;
+            document.getElementById('cfg-user').value = config.username || '';
+            document.getElementById('cfg-pass').value = config.password || '';
+            document.getElementById('cfg-token').value = config.authToken || '';
+            document.getElementById('cfg-remember').checked = Boolean(config.rememberSecrets);
+            document.getElementById('quick-prefix').value = config.prefix;
+            updateSecurityWarning();
+        }
+
+        function saveConfig() {
+            const toSave = config.rememberSecrets ? config : Object.assign({}, config, { password: '', authToken: '' });
+            localStorage.setItem('xiaozhi_remote_mqtt', JSON.stringify(toSave));
+            updateSecurityWarning();
+        }
+
+        function updateSecurityWarning() {
+            const box = document.getElementById('cfg-sec-warn');
+            const warnings = [];
+            const b = (config.broker || '').toLowerCase();
+            if (b.startsWith('ws://')) warnings.push('Chưa bật TLS (ws://).');
+            if ((b.includes('broker.emqx.io') || b.includes('broker.hivemq.com')) && !config.username && !config.authToken) {
+                warnings.push('Đang dùng Public Broker không Username/Token. Nên dùng EMQX Cloud Serverless hoặc đặt Prefix ngẫu nhiên + Auth Token.');
+            }
+            if (warnings.length) {
+                box.classList.remove('hidden');
+                box.textContent = warnings.join(' ');
+            } else {
+                box.classList.add('hidden');
+                box.textContent = '';
+            }
+        }
+
+        function generateRandomPrefix() {
+            const bytes = new Uint8Array(6);
+            if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+            else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+            document.getElementById('cfg-prefix').value = 'xz/' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+        }
+
+        function copyShareConfigJson() {
+            const broker = document.getElementById('cfg-broker').value.trim();
+            const prefix = document.getElementById('cfg-prefix').value.trim().replace(/^\/+|\/+$/g, '');
+            const username = document.getElementById('cfg-user').value.trim();
+            let host = broker, useTls = true;
+            try {
+                const u = new URL(broker);
+                host = u.hostname;
+                useTls = u.protocol === 'wss:' || u.protocol === 'mqtts:';
+            } catch (e) {}
+            const json = JSON.stringify({ version: 1, name: 'XiaoZhi', broker_host: host, mqtt_port: useTls ? 8883 : 1883, ws_url: broker, prefix, username, use_tls: useTls }, null, 2);
+            navigator.clipboard?.writeText(json).then(() => showToast('Đã copy Config JSON')).catch(() => prompt('Copy Config JSON:', json));
+        }
+
+        function applyShareConfigJson() {
+            try {
+                const d = JSON.parse(document.getElementById('cfg-import-text').value);
+                if (d.ws_url) document.getElementById('cfg-broker').value = d.ws_url;
+                else if (d.broker_host) {
+                    const tls = d.use_tls !== false;
+                    document.getElementById('cfg-broker').value = `${tls ? 'wss' : 'ws'}://${d.broker_host}:${tls ? 8084 : 8083}/mqtt`;
+                }
+                if (typeof d.prefix === 'string') document.getElementById('cfg-prefix').value = d.prefix.replace(/^\/+|\/+$/g, '');
+                if (typeof d.username === 'string') document.getElementById('cfg-user').value = d.username;
+                if (typeof d.auth_token === 'string' && d.auth_token) document.getElementById('cfg-token').value = d.auth_token;
+                document.getElementById('cfg-import-box').classList.add('hidden');
+                showToast('Đã nhập JSON — nhấn Lưu & Kết nối');
+            } catch (e) {
+                showToast('JSON cấu hình không hợp lệ', 'err');
+            }
+        }
+
+        function toggleConfigModal() {
+            const m = document.getElementById('config-modal');
+            m.classList.toggle('hidden');
+            m.classList.toggle('flex');
+        }
+
+        function showToast(msg, type = 'ok') {
+            const box = document.getElementById('toast-box');
+            const el = document.createElement('div');
+            const border = type === 'err' ? 'border-red-500/50 text-red-300' : 'border-gray-700 text-white';
+            el.className = `bg-gray-900 border ${border} px-4 py-2.5 rounded-xl shadow-xl text-sm`;
+            el.innerText = msg;
+            box.appendChild(el);
+            setTimeout(() => el.remove(), 3000);
+        }
+
+        function appendLog(line, color = 'text-gray-300') {
+            const box = document.getElementById('mqtt-log');
+            const div = document.createElement('div');
+            const ts = new Date().toLocaleTimeString('vi-VN');
+            div.className = color;
+            div.innerText = `[${ts}] ${line}`;
+            box.appendChild(div);
+            if (box.children.length > 100) box.removeChild(box.firstChild);
+            box.scrollTop = box.scrollHeight;
+        }
+
+        function setBrokerBadge(text, state) {
+            const b = document.getElementById('broker-badge');
+            b.innerText = text;
+            if (state === 'ok') b.className = 'text-xs px-2.5 py-1 rounded-full bg-green-500/10 text-green-400 border border-green-500/30';
+            else if (state === 'wait') b.className = 'text-xs px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30';
+            else b.className = 'text-xs px-2.5 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700';
+        }
+
+        function setDeviceBadge(online) {
+            const b = document.getElementById('device-badge');
+            if (online === true) {
+                b.innerText = 'Robot: Online';
+                b.className = 'text-xs px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30';
+            } else if (online === false) {
+                b.innerText = 'Robot: Offline';
+                b.className = 'text-xs px-2.5 py-1 rounded-full bg-red-500/10 text-red-400 border border-red-500/30';
+            } else {
+                b.innerText = 'Robot: --';
+                b.className = 'text-xs px-2.5 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700';
+            }
+        }
+
+        function quickConnect() {
+            const p = document.getElementById('quick-prefix').value.trim().replace(/^\/+|\/+$/g, '');
+            if (!p) return showToast('Vui lòng nhập Topic Prefix (vd: xiaozhi/a1b2c3)', 'err');
+            config.prefix = p;
+            document.getElementById('cfg-prefix').value = p;
+            saveConfig();
+            connectMqtt();
+        }
+
+        function saveConfigAndConnect() {
+            const broker = document.getElementById('cfg-broker').value.trim();
+            const prefix = document.getElementById('cfg-prefix').value.trim().replace(/^\/+|\/+$/g, '');
+            if (!broker || !prefix) return showToast('Cần nhập Broker URL và Topic Prefix', 'err');
+            config.broker = broker;
+            config.prefix = prefix;
+            config.username = document.getElementById('cfg-user').value.trim();
+            config.password = document.getElementById('cfg-pass').value;
+            config.authToken = document.getElementById('cfg-token').value;
+            config.rememberSecrets = document.getElementById('cfg-remember').checked;
+            document.getElementById('quick-prefix').value = prefix;
+            saveConfig();
+            toggleConfigModal();
+            connectMqtt();
+        }
+
+        function disconnectMqtt() {
+            if (client) {
+                client.end(true);
+                client = null;
+            }
+            isConnected = false;
+            setBrokerBadge('Broker: Ngắt', 'off');
+            setDeviceBadge(null);
+            document.getElementById('connect-banner').classList.remove('hidden');
+        }
+
+        function connectMqtt() {
+            if (!config.prefix) return;
+            disconnectMqtt();
+
+            setBrokerBadge('Đang kết nối...', 'wait');
+            document.getElementById('header-prefix').innerText = config.prefix;
+            const clientId = 'xiaozhi-web-' + Math.random().toString(16).substring(2, 8);
+            const opts = { clientId, clean: true, reconnectPeriod: 4000, connectTimeout: 10000 };
+            if (config.username) opts.username = config.username;
+            if (config.password) opts.password = config.password;
+
+            appendLog(`Connecting to ${config.broker} (${config.prefix})...`, 'text-cyan-400');
+            client = mqtt.connect(config.broker, opts);
+
+            client.on('connect', () => {
+                isConnected = true;
+                setBrokerBadge('Broker: Đã kết nối', 'ok');
+                document.getElementById('connect-banner').classList.add('hidden');
+                appendLog('Connected to MQTT broker', 'text-emerald-400');
+
+                client.subscribe(`${config.prefix}/status`, { qos: 1 });
+                client.subscribe(`${config.prefix}/state`, { qos: 0 });
+                client.subscribe(`${config.prefix}/ack`, { qos: 0 });
+                client.subscribe(`${config.prefix}/vision/request`, { qos: 1 });
+                sendCmd({ cmd: 'ping' }, true);
+            });
+
+            client.on('reconnect', () => setBrokerBadge('Đang kết nối lại...', 'wait'));
+            client.on('offline', () => {
+                isConnected = false;
+                setBrokerBadge('Broker: Offline', 'off');
+            });
+            client.on('error', (err) => {
+                appendLog(`Error: ${err.message}`, 'text-red-400');
+                showToast('Lỗi MQTT: ' + err.message, 'err');
+            });
+
+            client.on('message', (topic, payloadBuf) => {
+                const msg = payloadBuf.toString();
+                if (topic === `${config.prefix}/status`) {
+                    setDeviceBadge(msg.trim() === 'online');
+                    appendLog(`STATUS: ${msg}`, 'text-amber-300');
+                    return;
+                }
+                if (topic === `${config.prefix}/vision/request`) {
+                    handleVisionRpcRequest(msg);
+                    return;
+                }
+                try {
+                    const data = JSON.parse(msg);
+                    if (topic === `${config.prefix}/state`) {
+                        updateTelemetryUI(data);
+                    } else if (topic === `${config.prefix}/ack`) {
+                        appendLog(`ACK [${data.cmd || ''}]: ${msg}`, data.status === 'ok' ? 'text-sky-300' : 'text-red-400');
+                        handleAck(data);
+                    }
+                } catch (e) {
+                    appendLog(`RAW (${topic}): ${msg}`);
+                }
+            });
+        }
+
+        function updateTelemetryUI(d) {
+            setDeviceBadge(true);
+            document.getElementById('st-state').innerText = d.state_vi || d.state || '--';
+            document.getElementById('st-battery').innerText = (d.battery >= 0) ? `${d.battery}%` : 'Cắm nguồn';
+            document.getElementById('st-ip').innerText = d.ip ? (d.wifi_ssid ? `${d.ip} (${d.wifi_ssid})` : d.ip) : '--';
+            document.getElementById('st-light').innerText = d.light_on ? `Bật · ${d.light_blink_ms || 500}ms` : 'Tắt';
+            if (typeof d.light_blink_ms === 'number') {
+                const blinkSel = document.getElementById('lamp-blink-ms');
+                if ([250, 500, 1000].includes(d.light_blink_ms)) blinkSel.value = String(d.light_blink_ms);
+            }
+            const h = Math.floor((d.uptime || 0) / 3600);
+            const m = Math.floor(((d.uptime || 0) % 3600) / 60);
+            const ramKb = d.free_ram ? Math.round(d.free_ram / 1024) + 'KB' : '';
+            document.getElementById('st-uptime').innerText = `${h}h ${m}m` + (ramKb ? ` · ${ramKb}` : '');
+            if (typeof d.volume === 'number') {
+                document.getElementById('quick-vol').value = d.volume;
+                document.getElementById('quick-vol-label').innerText = d.volume + '%';
+                document.getElementById('audio-vol').value = d.volume;
+                document.getElementById('audio-vol-label').innerText = d.volume + '%';
+            }
+        }
+
+        function handleAck(ack) {
+            if (ack.status !== 'ok') {
+                showToast(ack.message || 'Lệnh thất bại', 'err');
+                return;
+            }
+            if ((ack.cmd === 'ping' || ack.cmd === 'get_state' || ack.cmd === 'get_info') && ack.data) {
+                updateTelemetryUI(ack.data);
+            } else if (ack.cmd === 'chat_history' && Array.isArray(ack.data)) {
+                renderChatHistory(ack.data);
+            } else if (ack.cmd === 'schedule_list' && Array.isArray(ack.data)) {
+                renderSchedules(ack.data);
+            } else if ((ack.cmd === 'schedule_add' || ack.cmd === 'schedule_delete') && ack.status === 'ok') {
+                showToast(ack.message || 'Đã cập nhật lịch');
+                sendCmd({ cmd: 'schedule_list' }, true);
+            } else if (ack.cmd === 'wifi_scan' && Array.isArray(ack.data)) {
+                const box = document.getElementById('wifi-scan-box');
+                box.classList.remove('hidden');
+                box.innerHTML = '';
+                ack.data.forEach(w => {
+                    const btn = document.createElement('button');
+                    btn.className = 'px-3 py-1 bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-xl text-xs text-cyan-300';
+                    btn.textContent = `${w.ssid} (${w.rssi} dBm)`;
+                    btn.onclick = () => { document.getElementById('wifi-add-ssid').value = w.ssid; };
+                    box.appendChild(btn);
+                });
+                showToast(`Tìm thấy ${ack.data.length} mạng Wi-Fi`);
+            } else if (ack.cmd === 'wifi_add' || ack.cmd === 'wifi_delete') {
+                showToast(ack.message || 'Đã cập nhật Wi-Fi');
+                sendCmd({ cmd: 'wifi_list' }, true);
+            } else if (ack.cmd === 'wifi_select' || ack.cmd === 'wifi_config_mode') {
+                showToast(ack.message || 'Đang chuyển Wi-Fi / chế độ AP');
+            } else if (ack.cmd === 'wifi_list' && Array.isArray(ack.data)) {
+                const box = document.getElementById('wifi-saved-box');
+                const list = document.getElementById('wifi-saved-list');
+                box.classList.remove('hidden');
+                list.innerHTML = '';
+                if (!ack.data.length) {
+                    const empty = document.createElement('span');
+                    empty.className = 'text-gray-500 text-xs';
+                    empty.textContent = 'Không có Wi-Fi đã lưu';
+                    list.appendChild(empty);
+                } else {
+                    ack.data.forEach((w, i) => {
+                        const idx = typeof w.index === 'number' ? w.index : i;
+                        const row = document.createElement('div');
+                        row.className = 'flex items-center justify-between bg-gray-800 border border-gray-700 rounded-xl px-3 py-2 gap-2';
+                        const name = document.createElement('span');
+                        name.className = 'text-xs text-white font-medium truncate';
+                        name.textContent = w.ssid || '';
+                        const actions = document.createElement('div');
+                        actions.className = 'flex gap-1.5 shrink-0';
+                        const selBtn = document.createElement('button');
+                        selBtn.className = 'text-[11px] px-2.5 py-1 rounded-lg bg-cyan-600/20 text-cyan-300 border border-cyan-500/30';
+                        selBtn.textContent = idx === 0 ? 'Ưu tiên #1' : 'Kết nối';
+                        selBtn.onclick = () => { if (confirm(`Chuyển sang "${w.ssid}" và khởi động lại?`)) sendCmd({ cmd: 'wifi_select', index: idx }); };
+                        const delBtn = document.createElement('button');
+                        delBtn.className = 'text-[11px] px-2.5 py-1 rounded-lg bg-red-600/20 text-red-300 border border-red-500/30';
+                        delBtn.textContent = 'Xóa';
+                        delBtn.onclick = () => { if (confirm(`Xóa "${w.ssid}"?`)) sendCmd({ cmd: 'wifi_delete', index: idx }); };
+                        actions.appendChild(selBtn);
+                        actions.appendChild(delBtn);
+                        row.appendChild(name);
+                        row.appendChild(actions);
+                        list.appendChild(row);
+                    });
+                }
+            }
+        }
+
+        function sendCmd(obj, silent = false) {
+            if (!client || !isConnected) {
+                if (!silent) showToast('Chưa kết nối MQTT Broker', 'err');
+                return false;
+            }
+            const payload = Object.assign({ id: Date.now().toString(36) }, config.authToken ? { token: config.authToken } : {}, obj);
+            const json = JSON.stringify(payload);
+            client.publish(`${config.prefix}/cmd`, json, { qos: 0 });
+            appendLog(`CMD -> ${JSON.stringify(obj)}`, 'text-cyan-400');
+            return true;
+        }
+
+        function sendLight(on) {
+            const blink_ms = parseInt(document.getElementById('lamp-blink-ms').value || '500', 10);
+            sendCmd(on ? { cmd: 'light', on: true, blink_ms } : { cmd: 'light', on: false });
+        }
+
+        function addDeviceWifi() {
+            const ssid = document.getElementById('wifi-add-ssid').value.trim();
+            const password = document.getElementById('wifi-add-pass').value;
+            if (!ssid) return showToast('Nhập SSID Wi-Fi', 'err');
+            if (sendCmd({ cmd: 'wifi_add', ssid, password })) {
+                document.getElementById('wifi-add-ssid').value = '';
+                document.getElementById('wifi-add-pass').value = '';
+            }
+        }
+
+        function sendChassis(action) {
+            const duration = parseInt(document.getElementById('chassis-duration').value || '1000', 10);
+            if (sendCmd({ cmd: 'chassis', action, duration_ms: action === 'stop' ? 0 : duration })) {
+                showToast('Đã gửi lệnh: ' + action);
+            }
+        }
+
+        function setVolume(val) {
+            if (sendCmd({ cmd: 'volume', volume: parseInt(val, 10) })) {
+                showToast(`Âm lượng: ${val}%`);
+            }
+        }
+
+        function sendEmotion(emotion) {
+            if (sendCmd({ cmd: 'emotion', emotion })) showToast('Cảm xúc: ' + emotion);
+        }
+
+        function sendChatText() {
+            const input = document.getElementById('chat-input');
+            const text = input.value.trim();
+            if (!text) return;
+            if (sendCmd({ cmd: 'chat_text', text })) {
+                input.value = '';
+                showToast('Đã gửi tin nhắn');
+                setTimeout(() => sendCmd({ cmd: 'chat_history' }, true), 1500);
+            }
+        }
+
+        function renderChatHistory(items) {
+            const box = document.getElementById('chat-box');
+            if (!items.length) {
+                box.innerHTML = '<div class="text-gray-500 text-center text-xs my-auto">Chưa có tin nhắn</div>';
+                return;
+            }
+            box.innerHTML = '';
+            items.forEach(m => {
+                const div = document.createElement('div');
+                if (m.role === 'user') div.className = 'self-end bg-cyan-600 text-white rounded-xl py-2 px-3 max-w-[82%] text-xs break-words';
+                else if (m.role === 'assistant') div.className = 'self-start bg-gray-800 border border-gray-700 text-white rounded-xl py-2 px-3 max-w-[82%] text-xs break-words';
+                else div.className = 'self-center text-gray-500 text-xs';
+                div.innerText = m.content;
+                box.appendChild(div);
+            });
+            box.scrollTop = box.scrollHeight;
+        }
+
+        function playMusicUrl() {
+            const url = document.getElementById('music-url').value.trim();
+            if (!url) return showToast('Nhập URL bài hát', 'err');
+            if (sendCmd({ cmd: 'play', url })) showToast('Đang phát nhạc...');
+        }
+
+        function playGithubSong() {
+            const url = document.getElementById('github-songs').value;
+            if (!url) return showToast('Chọn bài hát', 'err');
+            if (sendCmd({ cmd: 'play', url })) showToast('Đang phát nhạc từ GitHub...');
+        }
+
+        function renderSchedules(items) {
+            const list = document.getElementById('schedule-list');
+            if (!items.length) {
+                list.innerHTML = '<div class="text-gray-500 text-xs text-center py-6 border border-dashed border-gray-800 rounded-xl">Chưa có lịch nhắc nhở nào.</div>';
+                return;
+            }
+            list.innerHTML = '';
+            items.forEach(item => {
+                const schedId = Number(item.id);
+                const row = document.createElement('div');
+                row.className = 'flex items-center justify-between bg-gray-800 border border-gray-700 rounded-xl px-4 py-3';
+                const timeStr = item.time || (item.scheduled_at ? new Date(item.scheduled_at * 1000).toLocaleString('vi-VN') : '');
+
+                const info = document.createElement('div');
+                const titleEl = document.createElement('div');
+                titleEl.className = 'text-white font-medium text-xs';
+                titleEl.textContent = item.title || '';
+                const metaEl = document.createElement('div');
+                metaEl.className = 'text-[11px] text-cyan-400 mt-0.5';
+                metaEl.textContent = `${timeStr} · ${item.repeat || 'once'}`;
+                info.appendChild(titleEl);
+                info.appendChild(metaEl);
+
+                const delBtn = document.createElement('button');
+                delBtn.className = 'text-red-400 hover:text-red-300 p-2';
+                delBtn.innerHTML = '<i class="fa-solid fa-trash"></i>';
+                delBtn.onclick = () => sendCmd({ cmd: 'schedule_delete', schedule_id: schedId });
+
+                row.appendChild(info);
+                row.appendChild(delBtn);
+                list.appendChild(row);
+            });
+        }
+
+        function addSchedule() {
+            const title = document.getElementById('sched-title').value.trim();
+            const rawTime = document.getElementById('sched-time').value;
+            const repeat = document.getElementById('sched-repeat').value;
+            if (!title || !rawTime) return showToast('Nhập nội dung và thời gian', 'err');
+            const formatted = rawTime.replace('T', ' ').substring(0, 16);
+            if (sendCmd({ cmd: 'schedule_add', title, time: formatted, repeat })) {
+                document.getElementById('sched-title').value = '';
+            }
+        }
+
+        // Tabs
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const target = btn.getAttribute('data-tab');
+                document.querySelectorAll('.tab-btn').forEach(b => {
+                    b.classList.remove('tab-active');
+                    b.classList.add('text-gray-400', 'bg-gray-900', 'border-gray-800');
+                });
+                btn.classList.add('tab-active');
+                btn.classList.remove('text-gray-400', 'bg-gray-900', 'border-gray-800');
+                document.querySelectorAll('.tab-panel').forEach(p => {
+                    p.classList.toggle('hidden', p.id !== target);
+                });
+                if (target === 'tab-chat' && isConnected) sendCmd({ cmd: 'chat_history' }, true);
+                if (target === 'tab-schedule' && isConnected) sendCmd({ cmd: 'schedule_list' }, true);
+                if (target === 'tab-system' && isConnected) sendCmd({ cmd: 'wifi_list' }, true);
+            });
+        });
+
+        // ==================== WEBCAM & VISION AI ====================
+        let webcamStream = null;
+        let webcamFacing = 'environment';
+        let autoCaptureTimer = null;
+        let isDetecting = false;
+        let lastDescription = '';
+
+        let visionConfig = {
+            apiUrl: 'http://127.0.0.1:8000',
+            apiKey: '',
+            lanUrl: '',
+            sendMode: 'tts_play',
+            ttsVoice: 'gtts',
+            msgPrefix: 'Qua camera mình thấy: ',
+            autoSend: true,
+            autoReplyRpc: true
+        };
+        let lastTtsLocalUrl = '';
+
+        function loadVisionConfig() {
+            try {
+                const raw = localStorage.getItem('xiaozhi_vision_cfg');
+                if (raw) Object.assign(visionConfig, JSON.parse(raw));
+            } catch (e) {}
+            document.getElementById('vision-api-url').value = visionConfig.apiUrl;
+            document.getElementById('vision-api-key').value = visionConfig.apiKey || '';
+            document.getElementById('vision-lan-url').value = visionConfig.lanUrl || '';
+            document.getElementById('vision-send-mode').value = visionConfig.sendMode || 'tts_play';
+            document.getElementById('vision-tts-voice').value = visionConfig.ttsVoice || 'gtts';
+            document.getElementById('vision-msg-prefix').value = visionConfig.msgPrefix;
+            document.getElementById('vision-auto-send').checked = Boolean(visionConfig.autoSend);
+            document.getElementById('vision-auto-rpc').checked = visionConfig.autoReplyRpc !== false;
+        }
+
+        function saveVisionConfig() {
+            visionConfig.apiUrl = document.getElementById('vision-api-url').value.trim().replace(/\/+$/, '') || 'http://127.0.0.1:8000';
+            visionConfig.apiKey = document.getElementById('vision-api-key').value.trim();
+            visionConfig.lanUrl = document.getElementById('vision-lan-url').value.trim().replace(/\/+$/, '');
+            visionConfig.sendMode = document.getElementById('vision-send-mode').value || 'tts_play';
+            visionConfig.ttsVoice = document.getElementById('vision-tts-voice').value || 'gtts';
+            visionConfig.msgPrefix = document.getElementById('vision-msg-prefix').value;
+            visionConfig.autoSend = document.getElementById('vision-auto-send').checked;
+            visionConfig.autoReplyRpc = document.getElementById('vision-auto-rpc').checked;
+            localStorage.setItem('xiaozhi_vision_cfg', JSON.stringify(visionConfig));
+        }
+
+        function getVlmHeaders(extra = {}) {
+            const headers = Object.assign({}, extra);
+            if (visionConfig.apiKey) headers['X-API-Key'] = visionConfig.apiKey;
+            return headers;
+        }
+
+        async function handleVisionRpcRequest(rawPayload) {
+            if (!client || !isConnected || !visionConfig.autoReplyRpc) return;
+            let req;
+            try { req = JSON.parse(rawPayload); } catch (e) { return; }
+            if (!req || !req.id) return;
+            appendLog(`VISION RPC <- ${req.question || 'capture'}`, 'text-amber-300');
+            if (!webcamStream) {
+                client.publish(`${config.prefix}/vision/response`, JSON.stringify({ id: req.id, status: 'error', error: 'Webcam trên trang web chưa bật' }), { qos: 1 });
+                return;
+            }
+            try {
+                const video = document.getElementById('webcam-video');
+                const canvas = document.getElementById('webcam-canvas');
+                canvas.width = video.videoWidth || 640;
+                canvas.height = video.videoHeight || 480;
+                canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+                const blob = await new Promise((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error('Không tạo được ảnh')), 'image/jpeg', 0.85));
+                const formData = new FormData();
+                formData.append('image', blob, 'webcam.jpg');
+                const res = await fetch(`${visionConfig.apiUrl}/api/detect`, { method: 'POST', headers: getVlmHeaders(), body: formData });
+                const payload = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(payload.detail || `HTTP ${res.status}`);
+                const description = (payload.description || '').trim();
+                lastDescription = description;
+                client.publish(`${config.prefix}/vision/response`, JSON.stringify({ id: req.id, status: 'ok', result: { description, objects: description ? [description] : [] } }), { qos: 1 });
+                appendLog(`VISION RPC -> ${description}`, 'text-emerald-300');
+            } catch (err) {
+                client.publish(`${config.prefix}/vision/response`, JSON.stringify({ id: req.id, status: 'error', error: err.message }), { qos: 1 });
+                appendLog(`VISION RPC ERROR: ${err.message}`, 'text-red-400');
+            }
+        }
+
+        async function detectLanUrl() {
+            saveVisionConfig();
+            try {
+                const res = await fetch(`${visionConfig.apiUrl}/api/lan-ip`);
+                const data = await res.json();
+                if (!res.ok || !data.ip) throw new Error('Không lấy được IP LAN');
+                let port = '8000';
+                try {
+                    const u = new URL(visionConfig.apiUrl);
+                    port = u.port || (u.protocol === 'https:' ? '443' : '80');
+                } catch (e) {}
+                const lanUrl = `http://${data.ip}:${port}`;
+                document.getElementById('vision-lan-url').value = lanUrl;
+                saveVisionConfig();
+                showToast('Đã cập nhật URL LAN: ' + lanUrl);
+            } catch (err) {
+                showToast('Lỗi lấy IP LAN: ' + err.message, 'err');
+            }
+        }
+
+        function setCamBadge(text, state) {
+            const b = document.getElementById('cam-status-badge');
+            b.innerText = text;
+            if (state === 'ok') b.className = 'text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30';
+            else if (state === 'err') b.className = 'text-[11px] px-2.5 py-1 rounded-full bg-red-500/10 text-red-400 border border-red-500/30';
+            else b.className = 'text-[11px] px-2.5 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700';
+        }
+
+        function setApiBadge(text, state) {
+            const b = document.getElementById('api-status-badge');
+            b.innerText = text;
+            if (state === 'ok') b.className = 'text-[11px] px-2.5 py-1 rounded-full bg-cyan-500/10 text-cyan-300 border border-cyan-500/30';
+            else if (state === 'err') b.className = 'text-[11px] px-2.5 py-1 rounded-full bg-red-500/10 text-red-400 border border-red-500/30';
+            else b.className = 'text-[11px] px-2.5 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700';
+        }
+
+        async function startWebcam() {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                setCamBadge('Camera: Không hỗ trợ', 'err');
+                showToast('Trình duyệt không hỗ trợ webcam hoặc bị chặn trên file://', 'err');
+                return;
+            }
+            stopWebcam(true);
+            try {
+                webcamStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: { ideal: webcamFacing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+                    audio: false
+                });
+                const video = document.getElementById('webcam-video');
+                video.srcObject = webcamStream;
+                video.classList.remove('hidden');
+                document.getElementById('webcam-placeholder').classList.add('hidden');
+                document.getElementById('btn-cam-start').classList.add('hidden');
+                document.getElementById('btn-cam-stop').classList.remove('hidden');
+                setCamBadge('Camera: Đang bật', 'ok');
+                appendLog('Webcam started', 'text-emerald-400');
+            } catch (err) {
+                setCamBadge('Camera: Lỗi quyền', 'err');
+                showToast('Không mở được camera: ' + err.message, 'err');
+                appendLog(`Webcam error: ${err.message}`, 'text-red-400');
+            }
+        }
+
+        function stopWebcam(keepAuto = false) {
+            if (!keepAuto) {
+                document.getElementById('vision-auto-interval').value = '0';
+                updateAutoCapture();
+            }
+            if (webcamStream) {
+                webcamStream.getTracks().forEach(t => t.stop());
+                webcamStream = null;
+            }
+            const video = document.getElementById('webcam-video');
+            video.srcObject = null;
+            video.classList.add('hidden');
+            document.getElementById('webcam-placeholder').classList.remove('hidden');
+            document.getElementById('btn-cam-start').classList.remove('hidden');
+            document.getElementById('btn-cam-stop').classList.add('hidden');
+            setCamBadge('Camera: Tắt', 'off');
+        }
+
+        async function switchCamera() {
+            webcamFacing = webcamFacing === 'environment' ? 'user' : 'environment';
+            if (webcamStream) await startWebcam();
+            else showToast('Đã chọn camera: ' + (webcamFacing === 'user' ? 'Trước' : 'Sau'));
+        }
+
+        async function checkVisionApi() {
+            saveVisionConfig();
+            setApiBadge('API: Đang kiểm tra...', 'off');
+            try {
+                const res = await fetch(`${visionConfig.apiUrl}/health`);
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const modelRes = await fetch(`${visionConfig.apiUrl}/health/model`);
+                if (modelRes.ok) {
+                    const data = await modelRes.json();
+                    setApiBadge(`API: OK (${data.model || 'ready'})`, 'ok');
+                    showToast('API & Model sẵn sàng: ' + (data.model || 'OK'));
+                } else {
+                    const errData = await modelRes.json().catch(() => ({}));
+                    setApiBadge(`Model lỗi ${modelRes.status}`, 'err');
+                    showToast(errData.detail || `Lỗi model HTTP ${modelRes.status}`, 'err');
+                }
+            } catch (err) {
+                setApiBadge('API: Ngắt kết nối', 'err');
+                showToast('Không kết nối được API: ' + err.message, 'err');
+            }
+        }
+
+        function updateAutoCapture() {
+            if (autoCaptureTimer) {
+                clearInterval(autoCaptureTimer);
+                autoCaptureTimer = null;
+            }
+            const sec = parseInt(document.getElementById('vision-auto-interval').value || '0', 10);
+            if (sec > 0) {
+                autoCaptureTimer = setInterval(() => {
+                    if (webcamStream && !isDetecting) captureAndDetect();
+                }, sec * 1000);
+                showToast(`Bật tự động chụp mỗi ${sec}s`);
+            }
+        }
+
+        async function captureAndDetect() {
+            if (!webcamStream) {
+                showToast('Hãy bật camera trước khi chụp', 'err');
+                return;
+            }
+            if (isDetecting) return;
+
+            saveVisionConfig();
+            const video = document.getElementById('webcam-video');
+            const canvas = document.getElementById('webcam-canvas');
+            const w = video.videoWidth || 640;
+            const h = video.videoHeight || 480;
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(video, 0, 0, w, h);
+
+            // Show snapshot preview
+            const snapImg = document.getElementById('last-snapshot-img');
+            snapImg.src = canvas.toDataURL('image/jpeg', 0.85);
+            snapImg.classList.remove('hidden');
+            document.getElementById('last-snapshot-empty').classList.add('hidden');
+
+            isDetecting = true;
+            const btn = document.getElementById('btn-capture-detect');
+            btn.disabled = true;
+            btn.classList.add('opacity-60', 'cursor-not-allowed');
+            document.getElementById('webcam-loading').classList.remove('hidden');
+
+            const started = performance.now();
+            try {
+                const blob = await new Promise((resolve, reject) => {
+                    canvas.toBlob(b => b ? resolve(b) : reject(new Error('Không tạo được ảnh JPEG')), 'image/jpeg', 0.85);
+                });
+
+                const formData = new FormData();
+                formData.append('image', blob, 'webcam.jpg');
+
+                const res = await fetch(`${visionConfig.apiUrl}/api/detect`, {
+                    method: 'POST',
+                    headers: getVlmHeaders(),
+                    body: formData
+                });
+                const payload = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(payload.detail || `HTTP ${res.status}`);
+                }
+
+                const description = (payload.description || '').trim();
+                const elapsed = ((performance.now() - started) / 1000).toFixed(1);
+                lastDescription = description;
+                setApiBadge('API: OK', 'ok');
+                document.getElementById('detect-result').innerText = description || '(Trống)';
+                document.getElementById('detect-meta').innerText = `${elapsed}s · ${new Date().toLocaleTimeString('vi-VN')}`;
+                appendLog(`VISION -> ${description}`, 'text-emerald-300');
+
+                let sent = false;
+                if (visionConfig.autoSend && description) {
+                    sent = await sendDescriptionToXiaozhi(description, true);
+                }
+                addDetectHistory(description, sent);
+            } catch (err) {
+                setApiBadge('API: Lỗi', 'err');
+                document.getElementById('detect-result').innerText = 'Lỗi: ' + err.message;
+                document.getElementById('detect-meta').innerText = new Date().toLocaleTimeString('vi-VN');
+                showToast('Nhận diện thất bại: ' + err.message, 'err');
+                appendLog(`VISION ERROR: ${err.message}`, 'text-red-400');
+            } finally {
+                isDetecting = false;
+                btn.disabled = false;
+                btn.classList.remove('opacity-60', 'cursor-not-allowed');
+                document.getElementById('webcam-loading').classList.add('hidden');
+            }
+        }
+
+        async function generateTtsAudio(text) {
+            saveVisionConfig();
+            const res = await fetch(`${visionConfig.apiUrl}/api/tts`, {
+                method: 'POST',
+                headers: getVlmHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ text, voice: visionConfig.ttsVoice })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(data.detail || `TTS HTTP ${res.status}`);
+            }
+            const localUrl = `${visionConfig.apiUrl}${data.path}`;
+            const lanUrl = `${visionConfig.lanUrl}${data.path}`;
+            lastTtsLocalUrl = localUrl;
+            const player = document.getElementById('tts-preview-player');
+            player.src = localUrl;
+            player.classList.remove('hidden');
+            return { localUrl, lanUrl, filename: data.filename };
+        }
+
+        async function sendDescriptionToXiaozhi(desc, silentIfDisconnected = false) {
+            const text = (visionConfig.msgPrefix || '') + desc;
+            if (visionConfig.sendMode === 'tts_play') {
+                if (!visionConfig.lanUrl) {
+                    showToast('Hãy bấm nút dò IP LAN trước khi phát TTS cho XiaoZhi', 'err');
+                    return false;
+                }
+                try {
+                    appendLog(`TTS generating: ${text}`, 'text-amber-300');
+                    const audio = await generateTtsAudio(text);
+                    appendLog(`TTS ready -> ${audio.lanUrl}`, 'text-emerald-300');
+                    const ok = sendCmd({ cmd: 'play', url: audio.lanUrl }, silentIfDisconnected);
+                    if (ok) {
+                        showToast('Đã gửi file TTS cho Xiaozhi phát loa!');
+                    }
+                    return ok;
+                } catch (err) {
+                    appendLog(`TTS ERROR: ${err.message}`, 'text-red-400');
+                    showToast('Lỗi tạo giọng đọc TTS: ' + err.message, 'err');
+                    return false;
+                }
+            }
+            const ok = sendCmd({ cmd: 'chat_text', text }, silentIfDisconnected);
+            if (ok) {
+                showToast('Đã gửi mô tả ảnh cho Xiaozhi');
+            }
+            return ok;
+        }
+
+        async function sendLastDescriptionToXiaozhi() {
+            if (!lastDescription) return showToast('Chưa có kết quả mô tả ảnh', 'err');
+            saveVisionConfig();
+            await sendDescriptionToXiaozhi(lastDescription, false);
+        }
+
+        async function previewLastTts() {
+            if (!lastDescription) return showToast('Chưa có kết quả để nghe thử', 'err');
+            try {
+                const text = (visionConfig.msgPrefix || '') + lastDescription;
+                const audio = await generateTtsAudio(text);
+                const player = document.getElementById('tts-preview-player');
+                player.src = audio.localUrl;
+                player.classList.remove('hidden');
+                await player.play();
+            } catch (err) {
+                showToast('Không phát nghe thử được: ' + err.message, 'err');
+            }
+        }
+
+        function copyLastDescription() {
+            if (!lastDescription) return showToast('Chưa có kết quả để sao chép', 'err');
+            navigator.clipboard.writeText(lastDescription)
+                .then(() => showToast('Đã sao chép kết quả'))
+                .catch(() => showToast('Không sao chép được', 'err'));
+        }
+
+        function addDetectHistory(desc, sent) {
+            const box = document.getElementById('detect-history');
+            const item = document.createElement('div');
+            item.className = 'bg-gray-950 border border-gray-800 rounded-lg p-2 space-y-1';
+            const meta = document.createElement('div');
+            meta.className = 'flex items-center justify-between text-[10px] text-gray-500';
+            meta.textContent = `${new Date().toLocaleTimeString('vi-VN')} · ${sent ? 'Đã gửi MQTT' : 'Chưa gửi'}`;
+            const body = document.createElement('div');
+            body.className = 'text-gray-200 leading-snug';
+            body.textContent = desc;
+            item.appendChild(meta);
+            item.appendChild(body);
+            box.prepend(item);
+            if (box.children.length > 20) box.removeChild(box.lastChild);
+        }
+
+        // Load GitHub song list
+        fetch('https://api.github.com/repos/tomhumvlog-dotcom/xiaozhi-music/git/trees/main?recursive=1')
+            .then(r => r.json()).then(data => {
+                const sel = document.getElementById('github-songs');
+                sel.innerHTML = '<option value="">-- Chọn bài hát --</option>';
+                if (data && data.tree) {
+                    data.tree.forEach(f => {
+                        if (f.path.endsWith('.ogg') || f.path.endsWith('.opus')) {
+                            const opt = document.createElement('option');
+                            opt.value = `https://raw.githubusercontent.com/tomhumvlog-dotcom/xiaozhi-music/main/${f.path}`;
+                            opt.textContent = f.path;
+                            sel.appendChild(opt);
+                        }
+                    });
+                }
+            }).catch(() => {
+                document.getElementById('github-songs').innerHTML = '<option value="">Không tải được danh sách</option>';
+            });
+
+        loadSavedConfig();
+        loadVisionConfig();
+        if (config.prefix) connectMqtt();
+    </script>
+</body>
+</html>

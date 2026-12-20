@@ -51,6 +51,12 @@ static const char* INDEX_HTML = R"rawliteral(
         .toast-exit { animation: fadeOut 0.3s ease-out forwards; }
         .animate-fade-in { animation: fadeIn 0.3s ease-in-out; }
         @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+        /* Minimal offline fallback when Tailwind CDN is unavailable in AP mode */
+        body { background: #030712; color: #e5e7eb; margin: 0; font-family: system-ui, -apple-system, sans-serif; }
+        .hidden { display: none; }
+        aside { background: #111827; padding: 12px; min-width: 220px; }
+        button { cursor: pointer; border: 1px solid #374151; background: #1f2937; color: #f9fafb; border-radius: 8px; padding: 8px 12px; }
+        input, select { background: #1f2937; color: #f9fafb; border: 1px solid #374151; border-radius: 8px; padding: 8px 10px; box-sizing: border-box; }
     </style>
 </head>
 <body class="bg-gray-950 text-gray-200 font-sans h-screen flex overflow-hidden">
@@ -275,6 +281,7 @@ static const char* INDEX_HTML = R"rawliteral(
                                 <input type="password" id="wifi-pass" placeholder="Nhập mật khẩu" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
                             </div>
                             <button onclick="saveWifi()" class="w-full bg-brand-600 hover:bg-brand-500 text-white font-medium py-2 rounded-lg mt-4"><i class="fa-solid fa-save mr-2"></i> Lưu cấu hình mạng</button>
+                            <button onclick="enterWifiConfigAp()" class="w-full bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/30 font-medium py-2 rounded-lg"><i class="fa-solid fa-tower-broadcast mr-2"></i> Mở AP cấu hình lại Wi-Fi / Chế độ Offline</button>
                         </div>
                         <div class="mt-8">
                             <h3 class="text-gray-400 text-sm font-medium mb-3">DANH SÁCH ĐÃ LƯU</h3>
@@ -297,19 +304,29 @@ static const char* INDEX_HTML = R"rawliteral(
                             <span id="mqtt-status-badge" class="text-xs px-3 py-1 rounded-full bg-gray-800 text-gray-400 border border-gray-700">Đang kiểm tra...</span>
                         </div>
                         <div id="mqtt-error-box" class="hidden mb-4 p-3 rounded-lg bg-red-900/30 border border-red-700/50 text-red-300 text-xs"></div>
+                        <div id="mqtt-sec-warn" class="hidden mb-4 p-3 rounded-lg bg-amber-900/30 border border-amber-600/40 text-amber-200 text-xs"></div>
                         <div class="space-y-4">
                             <label class="flex items-center space-x-3 cursor-pointer">
                                 <input type="checkbox" id="mqtt-enabled" class="w-4 h-4 accent-brand-500">
                                 <span class="text-sm font-medium text-gray-200">Bật MQTT điều khiển từ xa</span>
                             </label>
+                            <div>
+                                <label class="text-sm font-medium text-gray-300 block mb-1">Preset Broker nhanh</label>
+                                <select id="mqtt-preset" onchange="applyMqttPreset(this.value)" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-sm text-white focus:outline-none focus:border-brand-500">
+                                    <option value="">-- Chọn mẫu cấu hình --</option>
+                                    <option value="emqx_cloud">EMQX Cloud Serverless (MQTTS 8883 - Khuyên dùng)</option>
+                                    <option value="emqx_public_tls">EMQX Public (MQTTS 8883 - Fallback, cần Token)</option>
+                                    <option value="emqx_public_tcp">EMQX Public (TCP 1883 - Chỉ debug LAN/nội bộ)</option>
+                                </select>
+                            </div>
                             <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
                                 <div class="md:col-span-2">
                                     <label class="text-sm font-medium text-gray-300 block mb-1">MQTT Broker Host</label>
-                                    <input type="text" id="mqtt-host" placeholder="broker.emqx.io" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
+                                    <input type="text" id="mqtt-host" placeholder="xxxxxxxx.emqxsl.com hoặc broker.emqx.io" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
                                 </div>
                                 <div>
                                     <label class="text-sm font-medium text-gray-300 block mb-1">Port</label>
-                                    <input type="number" id="mqtt-port" min="1" max="65535" placeholder="1883" onchange="if(this.value=='8883') document.getElementById('mqtt-tls').checked=true;" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
+                                    <input type="number" id="mqtt-port" min="1" max="65535" placeholder="8883" onchange="if(this.value=='8883') document.getElementById('mqtt-tls').checked=true;" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
                                 </div>
                             </div>
                             <label class="flex items-center space-x-3 cursor-pointer">
@@ -319,11 +336,14 @@ static const char* INDEX_HTML = R"rawliteral(
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                                 <div>
                                     <label class="text-sm font-medium text-gray-300 block mb-1">Topic Prefix</label>
-                                    <input type="text" id="mqtt-prefix" placeholder="xiaozhi/xxxxxx" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white font-mono text-sm focus:outline-none focus:border-brand-500">
+                                    <div class="flex space-x-2">
+                                        <input type="text" id="mqtt-prefix" placeholder="xz/xxxxxxxxxxxx" class="flex-1 min-w-0 bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-white font-mono text-sm focus:outline-none focus:border-brand-500">
+                                        <button type="button" onclick="generateRandomPrefix()" class="bg-gray-700 hover:bg-gray-600 text-xs text-white px-3 rounded-lg whitespace-nowrap" title="Tạo prefix ngẫu nhiên">Ngẫu nhiên</button>
+                                    </div>
                                 </div>
                                 <div>
                                     <label class="text-sm font-medium text-gray-300 block mb-1">Client ID</label>
-                                    <input type="text" id="mqtt-client-id" placeholder="xiaozhi-remote-xxxxxx" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white font-mono text-sm focus:outline-none focus:border-brand-500">
+                                    <input type="text" id="mqtt-client-id" placeholder="xiaozhi-esp32-xxxxxx" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white font-mono text-sm focus:outline-none focus:border-brand-500">
                                 </div>
                             </div>
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -340,7 +360,18 @@ static const char* INDEX_HTML = R"rawliteral(
                                     </label>
                                 </div>
                             </div>
-                            <button onclick="saveMqtt()" class="w-full bg-brand-600 hover:bg-brand-500 text-white font-medium py-2.5 rounded-lg"><i class="fa-solid fa-save mr-2"></i> Lưu & Kết nối lại MQTT</button>
+                            <div>
+                                <label class="text-sm font-medium text-gray-300 block mb-1">Auth Token / PIN lệnh (tùy chọn — khuyên dùng khi xài Public Broker)</label>
+                                <input type="password" id="mqtt-token" placeholder="Để trống để giữ nguyên" class="w-full bg-gray-800 border border-gray-700 rounded-lg px-4 py-2 text-white focus:outline-none focus:border-brand-500">
+                                <label class="flex items-center space-x-2 mt-1.5 cursor-pointer">
+                                    <input type="checkbox" id="mqtt-clear-token" class="w-3.5 h-3.5 accent-red-500">
+                                    <span class="text-xs text-gray-400">Xóa Auth Token đã lưu</span>
+                                </label>
+                            </div>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <button onclick="saveMqtt()" class="w-full bg-brand-600 hover:bg-brand-500 text-white font-medium py-2.5 rounded-lg"><i class="fa-solid fa-save mr-2"></i> Lưu & Kết nối lại MQTT</button>
+                                <button type="button" onclick="copyShareConfigJson()" class="w-full bg-gray-800 hover:bg-gray-700 text-cyan-300 border border-gray-700 font-medium py-2.5 rounded-lg"><i class="fa-solid fa-copy mr-2"></i> Copy Config JSON</button>
+                            </div>
                         </div>
                         <div class="mt-6 p-4 bg-gray-950 border border-gray-800 rounded-lg text-xs space-y-1.5 font-mono text-gray-300">
                             <div class="text-gray-400 font-sans font-semibold mb-2">Topics đang sử dụng:</div>
@@ -369,6 +400,27 @@ static const char* INDEX_HTML = R"rawliteral(
     <div id="toast-container" class="fixed bottom-6 right-6 z-50 flex flex-col space-y-3"></div>
 
     <script>
+        function getLocalAuthToken() {
+            try { return sessionStorage.getItem('xiaozhi_local_auth_token') || ''; } catch (e) { return ''; }
+        }
+        function setLocalAuthToken(val) {
+            try { sessionStorage.setItem('xiaozhi_local_auth_token', val || ''); } catch (e) {}
+        }
+        async function authFetch(url, options = {}) {
+            const headers = Object.assign({}, options.headers || {});
+            const tok = getLocalAuthToken();
+            if (tok) headers['X-Auth-Token'] = tok;
+            let res = await fetch(url, Object.assign({}, options, { headers }));
+            if (res.status === 401) {
+                const entered = prompt('Thiết bị yêu cầu Auth Token / PIN để thay đổi cấu hình:');
+                if (entered === null) return res;
+                setLocalAuthToken(entered);
+                headers['X-Auth-Token'] = entered;
+                res = await fetch(url, Object.assign({}, options, { headers }));
+            }
+            return res;
+        }
+
         const navButtons = document.querySelectorAll('.nav-btn');
         const viewSections = document.querySelectorAll('.view-section');
         const pageTitle = document.getElementById('page-title');
@@ -531,11 +583,15 @@ static const char* INDEX_HTML = R"rawliteral(
         function setDisplayMode(val) { fetch('/api/display_mode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: val }) }); showToast('Đã đổi chế độ màn hình.'); }
         function controlChassis(action) {
             const duration = parseInt(document.getElementById('chassis-duration').value || '1000', 10);
-            fetch('/api/chassis', {
+            authFetch('/api/chassis', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ action: action, duration_ms: duration })
-            }).then(r => r.json()).then(d => {
+            }).then(r => {
+                if (r.status === 401) { showToast('Sai hoặc thiếu Auth Token', 'error'); return null; }
+                return r.json();
+            }).then(d => {
+                if (!d) return;
                 if (d.status === 'ok') {
                     showToast('Đã gửi lệnh xe: ' + action);
                 } else {
@@ -543,7 +599,14 @@ static const char* INDEX_HTML = R"rawliteral(
                 }
             }).catch(() => showToast('Lỗi gửi lệnh điều khiển xe', 'error'));
         }
-        function triggerReboot() { if(confirm("Khởi động lại mạch XiaoZhi?")) { fetch('/api/reboot', { method: 'POST' }); showToast('Robot đang khởi động lại!'); } }
+        function triggerReboot() {
+            if(confirm("Khởi động lại mạch XiaoZhi?")) {
+                authFetch('/api/reboot', { method: 'POST' }).then(r => {
+                    if (r.status === 401) showToast('Sai hoặc thiếu Auth Token', 'error');
+                    else showToast('Robot đang khởi động lại!');
+                });
+            }
+        }
 
         // --- SCHEDULE LOGIC ---
         let currentSchedules = [];
@@ -615,11 +678,26 @@ static const char* INDEX_HTML = R"rawliteral(
                     return;
                 }
                 data.forEach((item, index) => {
+                    const idx = (typeof item.index === 'number') ? item.index : index;
                     const div = document.createElement('div');
-                    div.className = 'flex justify-between items-center bg-gray-800 p-3 rounded-lg border border-gray-700';
-                    div.innerHTML = `
-                        <div class="text-white font-medium"><i class="fa-solid fa-wifi text-gray-400 mr-2"></i>${item.ssid}</div>
-                    `;
+                    div.className = 'flex justify-between items-center bg-gray-800 p-3 rounded-lg border border-gray-700 gap-2';
+                    const name = document.createElement('div');
+                    name.className = 'text-white font-medium truncate';
+                    name.textContent = item.ssid || '';
+                    const actions = document.createElement('div');
+                    actions.className = 'flex items-center gap-2 shrink-0';
+                    const selBtn = document.createElement('button');
+                    selBtn.className = 'text-xs px-2.5 py-1.5 rounded bg-brand-600/20 text-brand-400 border border-brand-500/30 hover:bg-brand-600/30';
+                    selBtn.textContent = idx === 0 ? 'Ưu tiên #1' : 'Kết nối';
+                    selBtn.onclick = () => selectWifi(idx);
+                    const delBtn = document.createElement('button');
+                    delBtn.className = 'text-xs px-2.5 py-1.5 rounded bg-red-600/20 text-red-300 border border-red-500/30 hover:bg-red-600/30';
+                    delBtn.textContent = 'Xóa';
+                    delBtn.onclick = () => deleteWifi(idx);
+                    actions.appendChild(selBtn);
+                    actions.appendChild(delBtn);
+                    div.appendChild(name);
+                    div.appendChild(actions);
                     list.appendChild(div);
                 });
             }).catch(e => console.error(e));
@@ -630,18 +708,56 @@ static const char* INDEX_HTML = R"rawliteral(
             const pass = document.getElementById('wifi-pass').value.trim();
             if(!ssid) { showToast('Vui lòng nhập SSID', 'error'); return; }
             
-            fetch('/api/wifi', {
+            authFetch('/api/wifi', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ ssid: ssid, password: pass })
-            }).then(r => r.json()).then(d => {
-                if(d.status === 'ok') {
-                    showToast('Đã lưu WiFi thành công! Vui lòng khởi động lại.');
+            }).then(r => r.status === 401 ? (showToast('Sai hoặc thiếu Auth Token', 'error'), null) : r.json()).then(d => {
+                if(d && d.status === 'ok') {
+                    showToast('Đã lưu WiFi thành công! Bấm Kết nối để chuyển mạng.');
                     document.getElementById('wifi-ssid').value = '';
                     document.getElementById('wifi-pass').value = '';
                     loadWifiList();
                 }
             }).catch(e => showToast('Lỗi lưu WiFi', 'error'));
+        }
+
+        function selectWifi(index) {
+            if(!confirm('Chuyển sang Wi-Fi này và khởi động lại thiết bị?')) return;
+            authFetch('/api/wifi', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'select', index })
+            }).then(r => r.status === 401 ? (showToast('Sai hoặc thiếu Auth Token', 'error'), null) : r.json()).then(d => {
+                if(!d) return;
+                if(d.status === 'ok') showToast('Đang khởi động lại để kết nối Wi-Fi đã chọn...');
+                else showToast(d.message || 'Không chuyển được Wi-Fi', 'error');
+            }).catch(() => showToast('Lỗi chuyển Wi-Fi', 'error'));
+        }
+
+        function deleteWifi(index) {
+            if(!confirm('Xóa mạng Wi-Fi đã lưu này?')) return;
+            authFetch('/api/wifi', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'delete', index })
+            }).then(r => r.status === 401 ? (showToast('Sai hoặc thiếu Auth Token', 'error'), null) : r.json()).then(d => {
+                if(!d) return;
+                if(d.status === 'ok') { showToast('Đã xóa Wi-Fi'); loadWifiList(); }
+                else showToast(d.message || 'Không xóa được Wi-Fi', 'error');
+            }).catch(() => showToast('Lỗi xóa Wi-Fi', 'error'));
+        }
+
+        function enterWifiConfigAp() {
+            if(!confirm('Mở hotspot Xiaozhi-XXXX để cấu hình Wi-Fi hoặc điều khiển Offline (port 8080)?')) return;
+            authFetch('/api/wifi', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'config_mode' })
+            }).then(r => {
+                if (r.status === 401) showToast('Sai hoặc thiếu Auth Token', 'error');
+                else showToast('Đang chuyển sang chế độ AP...');
+            }).catch(() => showToast('Lỗi chuyển chế độ AP', 'error'));
         }
 
         function scanWifi() {
@@ -703,6 +819,20 @@ static const char* INDEX_HTML = R"rawliteral(
                 document.getElementById('mqtt-pass').value = '';
                 document.getElementById('mqtt-pass').placeholder = d.has_password ? '•••••• (đã lưu, để trống để giữ)' : 'Để trống nếu không dùng';
                 document.getElementById('mqtt-clear-pass').checked = false;
+                document.getElementById('mqtt-token').value = '';
+                document.getElementById('mqtt-token').placeholder = d.has_auth_token ? '•••••• (đã lưu, để trống để giữ)' : 'Để trống nếu không dùng';
+                document.getElementById('mqtt-clear-token').checked = false;
+                const warnBox = document.getElementById('mqtt-sec-warn');
+                const warnings = [];
+                if (!d.use_tls) warnings.push('Chưa bật TLS/SSL (dữ liệu đi dạng plaintext).');
+                if (!d.username && !d.has_auth_token) warnings.push('Chưa có Username và chưa đặt Auth Token — người biết Topic Prefix có thể gửi lệnh.');
+                if (warnings.length) {
+                    warnBox.classList.remove('hidden');
+                    warnBox.textContent = 'Cảnh báo bảo mật: ' + warnings.join(' ');
+                } else {
+                    warnBox.classList.add('hidden');
+                    warnBox.textContent = '';
+                }
                 document.getElementById('mqtt-topic-cmd').innerText = d.cmd_topic || '-';
                 document.getElementById('mqtt-topic-state').innerText = d.state_topic || '-';
                 document.getElementById('mqtt-topic-ack').innerText = d.ack_topic || '-';
@@ -729,6 +859,50 @@ static const char* INDEX_HTML = R"rawliteral(
             }).catch(() => showToast('Lỗi tải cấu hình MQTT', 'error'));
         }
 
+        function applyMqttPreset(preset) {
+            if (preset === 'emqx_cloud') {
+                document.getElementById('mqtt-host').value = '';
+                document.getElementById('mqtt-host').placeholder = 'xxxxxxxx.emqxsl.com';
+                document.getElementById('mqtt-port').value = 8883;
+                document.getElementById('mqtt-tls').checked = true;
+            } else if (preset === 'emqx_public_tls') {
+                document.getElementById('mqtt-host').value = 'broker.emqx.io';
+                document.getElementById('mqtt-port').value = 8883;
+                document.getElementById('mqtt-tls').checked = true;
+            } else if (preset === 'emqx_public_tcp') {
+                document.getElementById('mqtt-host').value = 'broker.emqx.io';
+                document.getElementById('mqtt-port').value = 1883;
+                document.getElementById('mqtt-tls').checked = false;
+            }
+        }
+
+        function generateRandomPrefix() {
+            const bytes = new Uint8Array(6);
+            if (window.crypto && window.crypto.getRandomValues) {
+                window.crypto.getRandomValues(bytes);
+            } else {
+                for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+            }
+            const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+            document.getElementById('mqtt-prefix').value = 'xz/' + hex;
+        }
+
+        function copyShareConfigJson() {
+            const host = document.getElementById('mqtt-host').value.trim();
+            const port = parseInt(document.getElementById('mqtt-port').value || '8883', 10);
+            const useTls = document.getElementById('mqtt-tls').checked || port === 8883;
+            const prefix = document.getElementById('mqtt-prefix').value.trim();
+            const username = document.getElementById('mqtt-user').value.trim();
+            const wsUrl = host ? `${useTls ? 'wss' : 'ws'}://${host}:${useTls ? 8084 : 8083}/mqtt` : '';
+            const obj = { version: 1, name: 'XiaoZhi', broker_host: host, mqtt_port: port, ws_url: wsUrl, prefix, username, use_tls: useTls };
+            const json = JSON.stringify(obj, null, 2);
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(json).then(() => showToast('Đã copy Config JSON (không gồm mật khẩu/token)')).catch(() => prompt('Copy Config JSON:', json));
+            } else {
+                prompt('Copy Config JSON:', json);
+            }
+        }
+
         function saveMqtt() {
             const payload = {
                 enabled: document.getElementById('mqtt-enabled').checked,
@@ -739,18 +913,23 @@ static const char* INDEX_HTML = R"rawliteral(
                 client_id: document.getElementById('mqtt-client-id').value.trim(),
                 username: document.getElementById('mqtt-user').value.trim(),
                 password: document.getElementById('mqtt-pass').value,
-                clear_password: document.getElementById('mqtt-clear-pass').checked
+                clear_password: document.getElementById('mqtt-clear-pass').checked,
+                auth_token: document.getElementById('mqtt-token').value,
+                clear_auth_token: document.getElementById('mqtt-clear-token').checked
             };
             if (payload.enabled && !payload.host) {
                 showToast('Vui lòng nhập MQTT Broker Host', 'error');
                 return;
             }
-            fetch('/api/mqtt', {
+            authFetch('/api/mqtt', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
-            }).then(r => r.json()).then(d => {
+            }).then(r => r.status === 401 ? (showToast('Sai hoặc thiếu Auth Token', 'error'), null) : r.json()).then(d => {
+                if (!d) return;
                 if (d.status === 'ok') {
+                    if (payload.clear_auth_token) setLocalAuthToken('');
+                    else if (payload.auth_token) setLocalAuthToken(payload.auth_token);
                     showToast('Đã lưu cấu hình MQTT, đang kết nối lại...');
                     setTimeout(loadMqttConfig, 1500);
                 } else {
@@ -925,11 +1104,45 @@ esp_err_t WebServer::DisplayModePostHandler(httpd_req_t *req) {
     return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
 }
 
+static void ScheduleRebootAfterUs(uint64_t delay_us);
+
+bool WebServer::VerifyAuthToken(httpd_req_t *req) {
+    Settings settings("remote_mqtt", false);
+    std::string expected = settings.GetString("auth_token", "");
+    if (expected.empty()) {
+        return true;
+    }
+    char provided[80] = {0};
+    if (httpd_req_get_hdr_value_str(req, "X-Auth-Token", provided, sizeof(provided)) != ESP_OK) {
+        httpd_resp_set_status(req, "401 Unauthorized");
+        httpd_resp_set_type(req, "application/json; charset=utf-8");
+        httpd_resp_send(req, "{\"status\":\"error\",\"message\":\"Unauthorized\"}",
+                        HTTPD_RESP_USE_STRLEN);
+        return false;
+    }
+    std::string actual(provided);
+    const size_t max_len = expected.size() > actual.size() ? expected.size() : actual.size();
+    unsigned char diff = static_cast<unsigned char>(expected.size() ^ actual.size());
+    for (size_t i = 0; i < max_len; ++i) {
+        unsigned char ca = i < expected.size() ? static_cast<unsigned char>(expected[i]) : 0;
+        unsigned char cb = i < actual.size() ? static_cast<unsigned char>(actual[i]) : 0;
+        diff |= static_cast<unsigned char>(ca ^ cb);
+    }
+    if (diff != 0) {
+        httpd_resp_set_status(req, "401 Unauthorized");
+        httpd_resp_set_type(req, "application/json; charset=utf-8");
+        httpd_resp_send(req, "{\"status\":\"error\",\"message\":\"Unauthorized\"}",
+                        HTTPD_RESP_USE_STRLEN);
+        return false;
+    }
+    return true;
+}
+
 esp_err_t WebServer::RebootPostHandler(httpd_req_t *req) {
+    if (!VerifyAuthToken(req)) return ESP_OK;
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
     httpd_resp_send(req, "{\"status\":\"rebooting\"}", HTTPD_RESP_USE_STRLEN);
-    Application::GetInstance().Schedule([]() {
-        Application::GetInstance().Reboot();
-    });
+    ScheduleRebootAfterUs(300ULL * 1000ULL);
     return ESP_OK;
 }
 
@@ -977,9 +1190,10 @@ esp_err_t WebServer::WifiGetHandler(httpd_req_t *req) {
     auto list = manager.GetSsidList();
     
     cJSON *arr = cJSON_CreateArray();
-    for(const auto& item : list) {
+    for(size_t i = 0; i < list.size(); ++i) {
         cJSON *obj = cJSON_CreateObject();
-        cJSON_AddStringToObject(obj, "ssid", item.ssid.c_str());
+        cJSON_AddNumberToObject(obj, "index", static_cast<double>(i));
+        cJSON_AddStringToObject(obj, "ssid", list[i].ssid.c_str());
         cJSON_AddItemToArray(arr, obj);
     }
     
@@ -992,7 +1206,30 @@ esp_err_t WebServer::WifiGetHandler(httpd_req_t *req) {
     return ret;
 }
 
+// Reboot shortly after the HTTP response has been flushed, without blocking the main loop.
+static void ScheduleRebootAfterUs(uint64_t delay_us) {
+    static esp_timer_handle_t timer = nullptr;
+    if (timer == nullptr) {
+        esp_timer_create_args_t args = {
+            .callback = [](void*) {
+                Application::GetInstance().Schedule([]() { Application::GetInstance().Reboot(); });
+            },
+            .arg = nullptr,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "web_reboot",
+            .skip_unhandled_events = true,
+        };
+        if (esp_timer_create(&args, &timer) != ESP_OK) {
+            timer = nullptr;
+            return;
+        }
+    }
+    esp_timer_stop(timer);
+    esp_timer_start_once(timer, delay_us);
+}
+
 esp_err_t WebServer::WifiPostHandler(httpd_req_t *req) {
+    if (!VerifyAuthToken(req)) return ESP_OK;
     if (req->content_len >= 1024) return httpd_resp_send_500(req);
     
     char buf[1024];
@@ -1001,15 +1238,60 @@ esp_err_t WebServer::WifiPostHandler(httpd_req_t *req) {
     buf[ret] = '\0';
     
     cJSON *root = cJSON_Parse(buf);
+    bool ok = true;
+    const char* msg = "";
     if (root) {
-        cJSON *ssid_json = cJSON_GetObjectItem(root, "ssid");
-        cJSON *pass_json = cJSON_GetObjectItem(root, "password");
-        if (cJSON_IsString(ssid_json) && cJSON_IsString(pass_json)) {
-            SsidManager::GetInstance().AddSsid(ssid_json->valuestring, pass_json->valuestring);
+        cJSON *action_json = cJSON_GetObjectItem(root, "action");
+        if (cJSON_IsString(action_json) && action_json->valuestring) {
+            std::string action = action_json->valuestring;
+            auto& manager = SsidManager::GetInstance();
+            auto list = manager.GetSsidList();
+            if (action == "select" || action == "delete") {
+                cJSON *idx_json = cJSON_GetObjectItem(root, "index");
+                int idx = cJSON_IsNumber(idx_json) ? idx_json->valueint : -1;
+                if (idx >= 0 && idx < static_cast<int>(list.size())) {
+                    if (action == "select") {
+                        manager.SetDefaultSsid(idx);
+                        ScheduleRebootAfterUs(500ULL * 1000ULL);
+                    } else {
+                        manager.RemoveSsid(idx);
+                    }
+                } else {
+                    ok = false;
+                    msg = "Invalid Wi-Fi index";
+                }
+            } else if (action == "config_mode") {
+                Board::GetInstance().RequestWifiConfigMode();
+            } else {
+                ok = false;
+                msg = "Unknown Wi-Fi action";
+            }
+        } else {
+            cJSON *ssid_json = cJSON_GetObjectItem(root, "ssid");
+            cJSON *pass_json = cJSON_GetObjectItem(root, "password");
+            if (cJSON_IsString(ssid_json) && ssid_json->valuestring &&
+                ssid_json->valuestring[0] != '\0') {
+                std::string pass =
+                    (cJSON_IsString(pass_json) && pass_json->valuestring) ? pass_json->valuestring
+                                                                          : "";
+                SsidManager::GetInstance().AddSsid(ssid_json->valuestring, pass);
+            } else {
+                ok = false;
+                msg = "Missing ssid";
+            }
         }
         cJSON_Delete(root);
+    } else {
+        ok = false;
+        msg = "Invalid JSON";
     }
-    return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    if (ok) {
+        return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
+    }
+    char err_buf[96];
+    snprintf(err_buf, sizeof(err_buf), "{\"status\":\"error\",\"message\":\"%s\"}", msg);
+    return httpd_resp_send(req, err_buf, HTTPD_RESP_USE_STRLEN);
 }
 
 esp_err_t WebServer::WifiScanGetHandler(httpd_req_t *req) {
@@ -1028,6 +1310,7 @@ esp_err_t WebServer::WifiScanGetHandler(httpd_req_t *req) {
     
     cJSON *arr = cJSON_CreateArray();
     if (ap_count > 0) {
+        if (ap_count > 20) ap_count = 20;
         wifi_ap_record_t* ap_info = new wifi_ap_record_t[ap_count];
         if (esp_wifi_scan_get_ap_records(&ap_count, ap_info) == ESP_OK) {
             for (int i = 0; i < ap_count; i++) {
@@ -1071,6 +1354,7 @@ esp_err_t WebServer::ChatHistoryGetHandler(httpd_req_t *req) {
 }
 
 esp_err_t WebServer::ChassisPostHandler(httpd_req_t *req) {
+    if (!VerifyAuthToken(req)) return ESP_OK;
     char buf[128];
     int ret, remaining = req->content_len;
     if (remaining <= 0 || remaining >= sizeof(buf)) return ESP_FAIL;
@@ -1094,6 +1378,7 @@ esp_err_t WebServer::ChassisPostHandler(httpd_req_t *req) {
 }
 
 esp_err_t WebServer::ControlPostHandler(httpd_req_t *req) {
+    if (!VerifyAuthToken(req)) return ESP_OK;
     char buf[256];
     int ret, remaining = req->content_len;
     if (remaining <= 0 || remaining >= sizeof(buf)) return ESP_FAIL;
@@ -1145,8 +1430,8 @@ esp_err_t WebServer::ControlPostHandler(httpd_req_t *req) {
                 battery = 100;
             }
             snprintf(response, sizeof(response),
-                     "{\"status\":\"ok\",\"battery\":%d,\"distance_cm\":%d,\"speed\":0}",
-                     battery, board.GetObstacleDistanceCm());
+                     "{\"status\":\"ok\",\"battery\":%d,\"light_on\":%s,\"speed\":0}",
+                     battery, board.IsLightOn() ? "true" : "false");
         }
     }
     cJSON_Delete(root);
@@ -1162,6 +1447,7 @@ esp_err_t WebServer::MqttGetHandler(httpd_req_t *req) {
 }
 
 esp_err_t WebServer::MqttPostHandler(httpd_req_t *req) {
+    if (!VerifyAuthToken(req)) return ESP_OK;
     if (req->content_len <= 0 || req->content_len >= 1024) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid content length");
     }
@@ -1192,6 +1478,8 @@ esp_err_t WebServer::MqttPostHandler(httpd_req_t *req) {
     cJSON *user_json = cJSON_GetObjectItem(root, "username");
     cJSON *pass_json = cJSON_GetObjectItem(root, "password");
     cJSON *clear_pass_json = cJSON_GetObjectItem(root, "clear_password");
+    cJSON *token_json = cJSON_GetObjectItem(root, "auth_token");
+    cJSON *clear_token_json = cJSON_GetObjectItem(root, "clear_auth_token");
 
     bool enabled = cJSON_IsBool(enabled_json) ? cJSON_IsTrue(enabled_json) : true;
     std::string host = (cJSON_IsString(host_json) && host_json->valuestring) ? host_json->valuestring : "";
@@ -1225,6 +1513,15 @@ esp_err_t WebServer::MqttPostHandler(httpd_req_t *req) {
             std::string pass(pass_json->valuestring);
             if (pass.size() > 64) pass.resize(64);
             settings.SetString("password", pass);
+        }
+
+        if (cJSON_IsBool(clear_token_json) && cJSON_IsTrue(clear_token_json)) {
+            settings.EraseKey("auth_token");
+        } else if (cJSON_IsString(token_json) && token_json->valuestring &&
+                   token_json->valuestring[0] != '\0') {
+            std::string token(token_json->valuestring);
+            if (token.size() > 64) token.resize(64);
+            settings.SetString("auth_token", token);
         }
 
         if (cJSON_IsString(prefix_json) && prefix_json->valuestring) {
@@ -1261,12 +1558,36 @@ esp_err_t WebServer::MqttPostHandler(httpd_req_t *req) {
     return httpd_resp_send(req, "{\"status\":\"ok\"}", HTTPD_RESP_USE_STRLEN);
 }
 
-void WebServer::Start() {
-    if (server_ != nullptr) return;
+uint16_t WebServer::GetPort() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return current_port_;
+}
+
+void WebServer::RestartOnPort(uint16_t port) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    StopLocked();
+    StartLocked(port);
+}
+
+void WebServer::Start(uint16_t port) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    StartLocked(port);
+}
+
+void WebServer::StartLocked(uint16_t port) {
+    if (server_ != nullptr) {
+        if (current_port_ == port) {
+            return;
+        }
+        StopLocked();
+    }
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.server_port = port;
+    config.ctrl_port = (port == 80) ? 32768 : static_cast<uint16_t>(32768 + (port % 1000));
     config.max_uri_handlers = 28;
     config.lru_purge_enable = true;
+    current_port_ = port;
     
     ESP_LOGI(TAG, "Starting web server on port: '%d'", config.server_port);
     if (httpd_start(&server_, &config) == ESP_OK) {
@@ -1341,6 +1662,11 @@ void WebServer::Start() {
 }
 
 void WebServer::Stop() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    StopLocked();
+}
+
+void WebServer::StopLocked() {
     if (server_ != nullptr) {
         httpd_stop(server_);
         server_ = nullptr;

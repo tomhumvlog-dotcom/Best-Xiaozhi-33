@@ -2,6 +2,7 @@
 #define WEB_SERVER_H
 
 #include <esp_http_server.h>
+#include <mutex>
 
 class WebServer {
 public:
@@ -10,14 +11,22 @@ public:
         return instance;
     }
     
-    void Start();
+    void Start(uint16_t port = 80);
     void Stop();
+    void RestartOnPort(uint16_t port);
+    uint16_t GetPort() const;
 
 private:
     WebServer() = default;
     ~WebServer();
 
+    void StartLocked(uint16_t port);
+    void StopLocked();
+    static bool VerifyAuthToken(httpd_req_t *req);
+
+    mutable std::mutex mutex_;
     httpd_handle_t server_ = nullptr;
+    uint16_t current_port_ = 80;
     
     static esp_err_t RootGetHandler(httpd_req_t *req);
     static esp_err_t VolumeGetHandler(httpd_req_t *req);

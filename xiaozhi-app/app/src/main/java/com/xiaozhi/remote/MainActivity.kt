@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xiaozhi.remote.data.BrokerConnectionState
 import com.xiaozhi.remote.data.RemoteTab
+import com.xiaozhi.remote.data.getMqttSecurityWarnings
 import com.xiaozhi.remote.ui.RemoteViewModel
 import com.xiaozhi.remote.ui.components.AudioMusicTab
 import com.xiaozhi.remote.ui.components.ChatEmotionTab
@@ -60,6 +61,7 @@ import com.xiaozhi.remote.ui.components.MqttSettingsDialog
 import com.xiaozhi.remote.ui.components.QuickConnectBanner
 import com.xiaozhi.remote.ui.components.RemoteHeader
 import com.xiaozhi.remote.ui.components.ScheduleTab
+import com.xiaozhi.remote.ui.components.SecurityWarningBanner
 import com.xiaozhi.remote.ui.components.SystemLogTab
 import com.xiaozhi.remote.ui.components.TelemetryGrid
 import com.xiaozhi.remote.ui.theme.AppColors
@@ -86,10 +88,12 @@ fun XiaoZhiRemoteScreen(viewModel: RemoteViewModel = viewModel()) {
     val chatHistory by viewModel.chatHistory.collectAsState()
     val schedules by viewModel.schedules.collectAsState()
     val savedWifiSsids by viewModel.savedWifiSsids.collectAsState()
+    val scannedWifiNetworks by viewModel.scannedWifiNetworks.collectAsState()
     val logs by viewModel.logs.collectAsState()
     val selectedTab by viewModel.selectedTab.collectAsState()
     val chassisDurationMs by viewModel.chassisDurationMs.collectAsState()
     val volumeValue by viewModel.volumeValue.collectAsState()
+    val lampBlinkMs by viewModel.lampBlinkMs.collectAsState()
     val githubTracks by viewModel.githubTracks.collectAsState()
     val isLoadingTracks by viewModel.isLoadingTracks.collectAsState()
     val tracksError by viewModel.tracksError.collectAsState()
@@ -149,6 +153,14 @@ fun XiaoZhiRemoteScreen(viewModel: RemoteViewModel = viewModel()) {
                     )
                 }
 
+                val secWarnings = getMqttSecurityWarnings(config)
+                if (secWarnings.isNotEmpty()) {
+                    SecurityWarningBanner(
+                        message = secWarnings.joinToString(" "),
+                        onConfigure = viewModel::openConfigDialog
+                    )
+                }
+
                 TelemetryGrid(telemetry = telemetry)
 
                 TabBarRow(
@@ -160,7 +172,10 @@ fun XiaoZhiRemoteScreen(viewModel: RemoteViewModel = viewModel()) {
                     RemoteTab.DRIVE -> DriveTab(
                         durationMs = chassisDurationMs,
                         volume = volumeValue,
+                        blinkMs = lampBlinkMs,
+                        lightOn = telemetry.lightOn,
                         onDurationChange = viewModel::setChassisDuration,
+                        onBlinkMsChange = viewModel::setLampBlinkMs,
                         onChassis = viewModel::sendChassis,
                         onMoveJoystick = { x, y -> viewModel.sendMoveJoystick(x, y) },
                         onLight = viewModel::setLight,
@@ -202,8 +217,14 @@ fun XiaoZhiRemoteScreen(viewModel: RemoteViewModel = viewModel()) {
 
                     RemoteTab.SYSTEM -> SystemLogTab(
                         savedWifiSsids = savedWifiSsids,
+                        scannedWifiNetworks = scannedWifiNetworks,
                         logs = logs,
                         onLoadWifiList = viewModel::loadWifiList,
+                        onScanWifi = viewModel::scanWifi,
+                        onAddWifi = viewModel::addWifi,
+                        onSelectWifi = viewModel::selectWifi,
+                        onDeleteWifi = viewModel::deleteWifi,
+                        onEnterConfigAp = viewModel::enterWifiConfigMode,
                         onReboot = viewModel::rebootDevice,
                         onClearLogs = viewModel::clearLogs
                     )

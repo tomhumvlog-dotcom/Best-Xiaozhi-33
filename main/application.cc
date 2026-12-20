@@ -304,7 +304,7 @@ void Application::Run() {
 
 void Application::HandleNetworkConnectedEvent() {
     ESP_LOGI(TAG, "Network connected");
-    WebServer::GetInstance().Start();
+    WebServer::GetInstance().Start(80);
     auto state = GetDeviceState();
 
     if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
@@ -331,9 +331,12 @@ void Application::HandleNetworkConnectedEvent() {
 }
 
 void Application::HandleNetworkDisconnectedEvent() {
-    WebServer::GetInstance().Stop();
-    // Close current conversation when network disconnected
     auto state = GetDeviceState();
+    // Keep the Offline AP control server (port 8080) alive when in Wi-Fi config mode.
+    if (state != kDeviceStateWifiConfiguring && WebServer::GetInstance().GetPort() != 8080) {
+        WebServer::GetInstance().Stop();
+    }
+    // Close current conversation when network disconnected
     if (state == kDeviceStateNotifying) {
         StopNotification();
     }

@@ -40,7 +40,9 @@ data class MqttConfig(
     val brokerUrl: String = DEFAULT_BROKER_URL,
     val prefix: String = "",
     val username: String = "",
-    val password: String = ""
+    val password: String = "",
+    val authToken: String = "",
+    val rememberSecrets: Boolean = false
 ) {
     companion object {
         const val DEFAULT_BROKER_URL = "ssl://broker.emqx.io:8883"
@@ -53,12 +55,20 @@ data class BrokerPreset(
 )
 
 val BROKER_PRESETS = listOf(
-    BrokerPreset("EMQX Public (TLS 8883 - Khuyên dùng)", "ssl://broker.emqx.io:8883"),
-    BrokerPreset("EMQX Public (TCP 1883 - Nhanh nhất)", "tcp://broker.emqx.io:1883"),
-    BrokerPreset("EMQX Public (WSS 8084 - Giống Web)", "wss://broker.emqx.io:8084/mqtt"),
-    BrokerPreset("EMQX Public (WS 8083)", "ws://broker.emqx.io:8083/mqtt"),
-    BrokerPreset("HiveMQ Public (TLS 8883)", "ssl://broker.hivemq.com:8883"),
-    BrokerPreset("HiveMQ Public (WSS 8884)", "wss://broker.hivemq.com:8884/mqtt")
+    BrokerPreset("EMQX Cloud Serverless (TLS 8883 - Khuyên dùng)", ""),
+    BrokerPreset("EMQX Public (TLS 8883 - Fallback, nên đặt Token)", "ssl://broker.emqx.io:8883"),
+    BrokerPreset("EMQX Public (WSS 8084 - Giống Web/Desktop)", "wss://broker.emqx.io:8084/mqtt"),
+    BrokerPreset("EMQX Public (TCP 1883 - Chỉ debug)", "tcp://broker.emqx.io:1883")
+)
+
+data class SavedWifiItem(
+    val index: Int,
+    val ssid: String
+)
+
+data class ScannedWifiItem(
+    val ssid: String,
+    val rssi: Int
 )
 
 data class RobotTelemetry(
@@ -67,7 +77,10 @@ data class RobotTelemetry(
     val battery: Int = -1,
     val charging: Boolean = false,
     val ip: String = "--",
-    val distanceCm: Int = -1,
+    val wifiSsid: String = "",
+    val lightOn: Boolean = false,
+    val lightBlinkMs: Int = 500,
+    val authRequired: Boolean = false,
     val uptimeSec: Long = 0L,
     val freeRamBytes: Long = 0L,
     val volume: Int = 50,
@@ -80,8 +93,11 @@ data class RobotTelemetry(
             "Cắm nguồn"
         }
 
-    val distanceLabel: String
-        get() = if (distanceCm > 0) "$distanceCm cm" else "--"
+    val lightLabel: String
+        get() = if (lightOn) "Bật · ${lightBlinkMs}ms" else "Tắt"
+
+    val ipWithWifiLabel: String
+        get() = if (ip != "--" && wifiSsid.isNotEmpty()) "$ip ($wifiSsid)" else ip
 
     val uptimeRamLabel: String
         get() {
@@ -141,3 +157,27 @@ val REPEAT_OPTIONS = listOf(
     "daily" to "Hàng ngày",
     "weekly" to "Hàng tuần"
 )
+
+val BLINK_OPTIONS = listOf(
+    250 to "250ms",
+    500 to "500ms",
+    1000 to "1000ms"
+)
+
+fun isTlsBrokerUrl(url: String): Boolean {
+    val lower = url.trim().lowercase()
+    return lower.startsWith("ssl://") || lower.startsWith("mqtts://") || lower.startsWith("wss://")
+}
+
+fun getMqttSecurityWarnings(config: MqttConfig): List<String> {
+    val warnings = mutableListOf<String>()
+    val lower = config.brokerUrl.trim().lowercase()
+    if (lower.startsWith("tcp://") || lower.startsWith("mqtt://") || lower.startsWith("ws://")) {
+        warnings.add("Chưa bật TLS/SSL.")
+    }
+    val isPublic = lower.contains("broker.emqx.io") || lower.contains("broker.hivemq.com")
+    if (isPublic && config.username.isBlank() && config.authToken.isBlank()) {
+        warnings.add("Đang dùng Public Broker không có Username/Token. Nên dùng EMQX Cloud Serverless hoặc đặt Prefix ngẫu nhiên + Auth Token.")
+    }
+    return warnings
+}

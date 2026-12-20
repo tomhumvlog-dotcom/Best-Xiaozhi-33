@@ -1,172 +1,178 @@
-# An MCP-based Chatbot
+# XiaoZhi Robot – Hướng dẫn cài đặt & chạy dự án
 
-(English | [中文](README_zh.md) | [日本語](README_ja.md))
+Firmware **XiaoZhi (ESP-IDF, C/C++)** cho board **`bread-compact-wifi`** (ESP32-S3) cùng bộ phần mềm điều khiển từ xa qua MQTT: **Web**, **Desktop**, **Android** và **API Vision/TTS**.
 
-## Introduction
+> Dự án phát triển từ [xiaozhi-esp32](https://github.com/78/xiaozhi-esp32) (xem `LICENSE`). Quy tắc đóng góp cho firmware nằm ở [AGENTS.md](AGENTS.md).
 
-👉 [Human: Give AI a camera vs AI: Instantly finds out the owner hasn't washed hair for three days【bilibili】](https://www.bilibili.com/video/BV1bpjgzKEhd/)
+## 1. Tổng quan
 
-👉 [Handcraft your AI girlfriend, beginner's guide【bilibili】](https://www.bilibili.com/video/BV1XnmFYLEJN/)
+| Thành phần | Thư mục | Công nghệ | Vai trò |
+|---|---|---|---|
+| Firmware | `main/`, `main/boards/bread-compact-wifi/` | ESP-IDF ≥ 6.0.1 (khuyến nghị 6.1) | Trợ lý giọng nói + điều khiển xe/đèn/OLED + MQTT |
+| Web Dashboard | `xiaozhi-web/` | 1 file HTML | Điều khiển từ trình duyệt |
+| Desktop | `xiaozhi-desktop/` | Tauri 2 + React + TypeScript | Điều khiển trên Windows/macOS/Linux |
+| Android | `xiaozhi-app/` | Kotlin + Jetpack Compose | Điều khiển trên điện thoại |
+| Vision & TTS API | `xiaozhi-vlm/` | FastAPI (Python) | Mô tả ảnh webcam (Groq/Ollama), tạo giọng đọc `.ogg` |
+| Đặc tả giao thức | `docs/remote-mqtt-protocol.md` | – | Topic, lệnh, ACL, Config Share JSON |
 
-As a voice interaction entry, the XiaoZhi AI chatbot leverages the AI capabilities of large models like Qwen / DeepSeek, and achieves multi-terminal control via the MCP protocol.
+```mermaid
+flowchart LR
+    ESP["ESP32-S3<br/>bread-compact-wifi"] <-->|"MQTTS 8883"| BROKER["MQTT Broker<br/>(EMQX Cloud Serverless)"]
+    WEB["Web"] <-->|"WSS 8084"| BROKER
+    DESK["Desktop"] <-->|"WSS 8084"| BROKER
+    APP["Android"] <-->|"MQTTS 8883"| BROKER
+    WEB -.->|HTTP| VLM["xiaozhi-vlm (PC)"]
+    DESK -.->|HTTP| VLM
+```
 
-<img src="docs/mcp-based-graph.jpg" alt="Control everything via MCP" width="320">
+## 2. Yêu cầu
 
-## Recent Updates
+| Công cụ | Dùng cho | Phiên bản |
+|---|---|---|
+| ESP-IDF | Build/flash firmware | ≥ 6.0.1 (khuyến nghị 6.1; **không** hỗ trợ IDF 5.x) |
+| Python | `scripts/build.py`, `xiaozhi-vlm` | ≥ 3.10 |
+| Node.js + npm | `xiaozhi-desktop` | Node ≥ 22.12 |
+| Rust/Cargo | Đóng gói Desktop (Tauri) | ≥ 1.92; Windows cần *VS C++ Build Tools* + *WebView2* |
+| Android Studio | `xiaozhi-app` | JDK 17, Android SDK 35 |
+| ffmpeg | Tạo TTS `.ogg` trong `xiaozhi-vlm` | Có trong `PATH` |
 
-- The project now requires ESP-IDF v6.0.1 or later. [ESP-IDF v6.1](https://github.com/espressif/esp-idf/releases/tag/v6.1) is the recommended SDK. ESP-IDF 5.x is no longer supported. The current matrix contains 171 variants; ESP32-S31 builds require IDF 6.1 or later.
-- MQTT and BluFi cryptographic code has migrated to PSA Crypto. IDF 6 component splits and third-party dependency compatibility have also been addressed.
-- Audio pipeline concurrency, MQTT/UDP packet validation, and release-matrix selection have been hardened.
-- ESP32-P4 Rev1 and Rev3 are both supported on IDF 6 with ESP-SR 2.4.7.
+## 3. Phần cứng `bread-compact-wifi`
 
-### Features Implemented
+| Chức năng | GPIO |
+|---|---|
+| Mic I2S (WS / SCK / DIN) | 4 / 5 / 6 |
+| Loa I2S (DOUT / BCLK / LRCK) | 7 / 15 / 16 |
+| OLED I2C (SDA / SCL) | 41 / 42 |
+| LED trạng thái | 48 |
+| Nút BOOT / Touch / Vol+ / Vol- | 0 / 47 / 40 / 39 |
+| Đèn nhấp nháy | 18 |
+| Động cơ L298N (M1 IN1, IN2, M2 IN1, IN2) | 8, 9, 10, 11 |
 
-- Wi-Fi, wired Ethernet, USB RNDIS, and ML307/EC801E or NT26 Cat.1 4G networking; supported boards can switch between Wi-Fi and 4G
-- Offline voice wake-up with [ESP-SR](https://github.com/espressif/esp-sr), including customizable wake words
-- Two communication transports: [WebSocket](docs/websocket.md) and [MQTT + UDP](docs/mqtt-udp.md)
-- Opus audio streaming with conventional streaming ASR + LLM + TTS pipelines and Realtime end-to-end voice models; AEC-capable hardware supports realtime full-duplex interaction
-- Speaker recognition, identifies the current speaker [3D Speaker](https://github.com/modelscope/3D-Speaker)
-- OLED / LCD displays with emoji and rich expression support, plus camera vision input on supported boards
-- Battery display and power management
-- 39 interface languages, with localized voice prompts where available and English fallback
-- ESP32, ESP32-C3, ESP32-C5, ESP32-C6, ESP32-S3, and ESP32-P4 chip platforms
-- Wi-Fi provisioning through hotspot or BluFi
-- Device-side MCP for device control (Speaker, LED, Servo, GPIO, etc.)
-- Cloud-side MCP to extend large model capabilities (smart home control, PC desktop operation, knowledge search, email, etc.)
-- Customizable wake words, fonts, emojis, and chat backgrounds with online web-based editing ([Custom Assets Generator](https://github.com/78/xiaozhi-assets-generator))
+Biến thể OLED (chọn khi build): `bread-compact-wifi` (SSD1306 128x32), `bread-compact-wifi-128x64`, `bread-compact-wifi-sh1106-128x64`.
 
-## Hardware
+## 4. Build & nạp firmware
 
-### Breadboard DIY Practice
+```powershell
+# 1. Kích hoạt môi trường ESP-IDF (đường dẫn tuỳ máy)
+. C:\esp\v6.1\esp-idf\export.ps1        # Linux/macOS: source ~/esp/esp-idf/export.sh
+idf.py --version
 
-See the Feishu document tutorial:
+# 2. Xem danh sách board / biến thể
+python scripts/build.py --list-boards
 
-👉 ["XiaoZhi AI Chatbot Encyclopedia"](https://ccnphfhqs21z.feishu.cn/wiki/F5krwD16viZoF0kKkvDcrZNYnhb?from=from_copylink)
+# 3. Build
+python scripts/build.py bread-compact-wifi --name bread-compact-wifi
 
-Breadboard demo:
+# 4. Nạp & xem log (đổi COM3 cho đúng cổng)
+idf.py -p COM3 flash monitor
+```
 
-![Breadboard Demo](docs/v1/wiring2.jpg)
+Kiểm thử phía host (không cần phần cứng):
 
-### Supports 138 Board Directories and 171 Release Variants (Partial List)
+```powershell
+python -m unittest discover -s scripts/tests -v
+```
 
-- <a href="https://oshwhub.com/li-chuang-kai-fa-ban/li-chuang-shi-zhan-pai-esp32-s3-kai-fa-ban" target="_blank" title="LiChuang ESP32-S3 Development Board">LiChuang ESP32-S3 Development Board</a>
-- <a href="https://github.com/espressif/esp-box" target="_blank" title="Espressif ESP32-S3-BOX-3">Espressif ESP32-S3-BOX-3</a>
-- <a href="https://docs.m5stack.com/zh_CN/core/CoreS3" target="_blank" title="M5Stack CoreS3">M5Stack CoreS3</a>
-- <a href="https://docs.m5stack.com/en/atom/Atomic%20Echo%20Base" target="_blank" title="AtomS3R + Echo Base">M5Stack AtomS3R + Echo Base</a>
-- <a href="https://gf.bilibili.com/item/detail/1108782064" target="_blank" title="Magic Button 2.4">Magic Button 2.4</a>
-- <a href="https://www.waveshare.net/shop/ESP32-S3-Touch-AMOLED-1.8.htm" target="_blank" title="Waveshare ESP32-S3-Touch-AMOLED-1.8">Waveshare ESP32-S3-Touch-AMOLED-1.8</a>
-- <a href="https://github.com/Xinyuan-LilyGO/T-Circle-S3" target="_blank" title="LILYGO T-Circle-S3">LILYGO T-Circle-S3</a>
-- <a href="https://oshwhub.com/tenclass01/xmini_c3" target="_blank" title="XiaGe Mini C3">XiaGe Mini C3</a>
-- <a href="https://oshwhub.com/movecall/cuican-ai-pendant-lights-up-y" target="_blank" title="Movecall CuiCan ESP32S3">CuiCan AI Pendant</a>
-- <a href="https://github.com/WMnologo/xingzhi-ai" target="_blank" title="WMnologo-Xingzhi-1.54">WMnologo-Xingzhi-1.54TFT</a>
-- <a href="https://www.seeedstudio.com/SenseCAP-Watcher-W1-A-p-5979.html" target="_blank" title="SenseCAP Watcher">SenseCAP Watcher</a>
-- <a href="https://www.bilibili.com/video/BV1BHJtz6E2S/" target="_blank" title="ESP-HI Low Cost Robot Dog">ESP-HI Low Cost Robot Dog</a>
+> Lưu ý: `scripts/build.py` thay đổi `sdkconfig` và thư mục `build/` cục bộ (đã được `.gitignore`).
 
-<div style="display: flex; justify-content: space-between;">
-  <a href="docs/v1/lichuang-s3.jpg" target="_blank" title="LiChuang ESP32-S3 Development Board">
-    <img src="docs/v1/lichuang-s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/espbox3.jpg" target="_blank" title="Espressif ESP32-S3-BOX3">
-    <img src="docs/v1/espbox3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/m5cores3.jpg" target="_blank" title="M5Stack CoreS3">
-    <img src="docs/v1/m5cores3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/atoms3r.jpg" target="_blank" title="AtomS3R + Echo Base">
-    <img src="docs/v1/atoms3r.jpg" width="240" />
-  </a>
-  <a href="docs/v1/magiclick.jpg" target="_blank" title="Magic Button 2.4">
-    <img src="docs/v1/magiclick.jpg" width="240" />
-  </a>
-  <a href="docs/v1/waveshare.jpg" target="_blank" title="Waveshare ESP32-S3-Touch-AMOLED-1.8">
-    <img src="docs/v1/waveshare.jpg" width="240" />
-  </a>
-  <a href="docs/v1/lilygo-t-circle-s3.jpg" target="_blank" title="LILYGO T-Circle-S3">
-    <img src="docs/v1/lilygo-t-circle-s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/xmini-c3.jpg" target="_blank" title="XiaGe Mini C3">
-    <img src="docs/v1/xmini-c3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/movecall-cuican-esp32s3.jpg" target="_blank" title="CuiCan">
-    <img src="docs/v1/movecall-cuican-esp32s3.jpg" width="240" />
-  </a>
-  <a href="docs/v1/wmnologo_xingzhi_1.54.jpg" target="_blank" title="WMnologo-Xingzhi-1.54">
-    <img src="docs/v1/wmnologo_xingzhi_1.54.jpg" width="240" />
-  </a>
-  <a href="docs/v1/sensecap_watcher.jpg" target="_blank" title="SenseCAP Watcher">
-    <img src="docs/v1/sensecap_watcher.jpg" width="240" />
-  </a>
-  <a href="docs/v1/esp-hi.jpg" target="_blank" title="ESP-HI Low Cost Robot Dog">
-    <img src="docs/v1/esp-hi.jpg" width="240" />
-  </a>
-</div>
+## 5. Thiết lập lần đầu trên thiết bị
 
-## Software
+1. **Kết nối Wi-Fi**: nếu chưa lưu mạng nào, thiết bị tự phát hotspot `Xiaozhi-XXXX` → kết nối bằng điện thoại, mở trang cấu hình (cổng 80) và chọn Wi-Fi.
+2. **Đổi mạng khác / khi mất mạng**:
+   - Quá **60 giây** không kết nối được → tự phát lại hotspot.
+   - Giữ nút **BOOT 5 giây** (hoặc bấm BOOT lúc đang khởi động) để vào lại chế độ chọn Wi-Fi.
+   - Từ xa: lệnh MQTT `wifi_config_mode`, hoặc nút *Mở AP / Offline* trong các app.
+3. **Chế độ Offline**: khi ở chế độ hotspot, bảng điều khiển cục bộ chạy tại `http://192.168.4.1:8080` (lái xe, đèn, cảm xúc OLED) – không cần Internet. Trợ lý giọng nói, phát nhạc GitHub và điều khiển MQTT cần có mạng.
+4. **Cấu hình MQTT**: khi đã có mạng, mở `http://<IP-thiết-bị>/` → mục **MQTT Từ xa** → chọn preset, nhập Host/Port/Username/Password, **Topic Prefix** (nhấn *Ngẫu nhiên*), tuỳ chọn **Auth Token**, rồi *Lưu & Kết nối lại*. Nhấn **Copy Config JSON** để dán vào Web/Desktop/Android.
 
-### Firmware Flashing
+## 6. Thiết lập MQTT Broker (không cần VPS)
 
-For beginners, it is recommended to use the firmware that can be flashed without setting up a development environment.
+### Cách A – EMQX Cloud Serverless (khuyên dùng, miễn phí)
+1. Tạo deployment *Serverless* trên EMQX Cloud, lấy hostname dạng `xxxxxxxx.emqxsl.com`.
+2. Tạo 2 tài khoản trong *Authentication*: `dev_xiaozhi` (cho ESP32) và `ctrl_user` (cho Web/Desktop/Android).
+3. Thêm ACL theo mẫu trong [docs/remote-mqtt-protocol.md](docs/remote-mqtt-protocol.md) (thay `<prefix>` bằng prefix của bạn).
+4. ESP32: `Host = xxxxxxxx.emqxsl.com`, `Port = 8883`, bật TLS. Web/Desktop: `wss://xxxxxxxx.emqxsl.com:8084/mqtt`. Android: `ssl://xxxxxxxx.emqxsl.com:8883`.
 
-The firmware connects to the official [xiaozhi.me](https://xiaozhi.me) server by default. Personal users can register an account to use the Qwen real-time model for free.
+> Không dùng HiveMQ Cloud Serverless: dịch vụ ngừng hoạt động ngày 31/12/2026.
 
-👉 [Beginner's Firmware Flashing Guide](https://ccnphfhqs21z.feishu.cn/wiki/Zpz4wXBtdimBrLk25WdcXzxcnNS)
+### Cách B – Public broker (dự phòng nhanh)
+Dùng `broker.emqx.io` (TLS `8883` / WSS `8084`) **bắt buộc kèm**: prefix ngẫu nhiên (`xz/<12 hex>`) và **Auth Token** giống nhau trên thiết bị và mọi app. Không dùng cổng `1883` không mã hoá ngoài mục đích debug.
 
-### Development Environment
+## 7. Chạy các ứng dụng điều khiển
 
-- Cursor or VSCode
-- Install the ESP-IDF plugin. The minimum SDK is [ESP-IDF v6.0.1](https://github.com/espressif/esp-idf/releases/tag/v6.0.1); [ESP-IDF v6.1](https://github.com/espressif/esp-idf/releases/tag/v6.1) is recommended. ESP-IDF 5.x is not supported.
-- Linux is better than Windows for faster compilation and fewer driver issues
-- This project uses Google C++ code style, please ensure compliance when submitting code
+### 7.1 Web Dashboard
+Mở trực tiếp `xiaozhi-web/xiaozhi_remote_app.html`, hoặc phục vụ qua HTTP để dùng được webcam:
 
-### Developer Documentation
+```powershell
+cd xiaozhi-web
+python -m http.server 8000 --bind 127.0.0.1   # mở http://127.0.0.1:8000/xiaozhi_remote_app.html
+```
+Vào ⚙ → nhập Broker URL, Prefix (hoặc *Nhập JSON*) → *Lưu & Kết nối*.
 
-- [Custom Board Guide](docs/custom-board.md) - Learn how to create custom boards for XiaoZhi AI
-- [MCP Protocol IoT Control Usage](docs/mcp-usage.md) - Learn how to control IoT devices via MCP protocol
-- [MCP Protocol Interaction Flow](docs/mcp-protocol.md) - Device-side MCP protocol implementation
-- [MQTT + UDP Hybrid Communication Protocol Document](docs/mqtt-udp.md)
-- [A detailed WebSocket communication protocol document](docs/websocket.md)
+### 7.2 Desktop (Tauri)
+```powershell
+cd xiaozhi-desktop
+npm install
+npm run desktop          # chạy app desktop (dev)
+npm run desktop:build    # đóng gói bản cài đặt
+npm run dev              # chỉ chạy giao diện trên trình duyệt (http://localhost:1420)
+npm run lint; npm run build
+```
 
-## Large Model Configuration
+### 7.3 Android
+1. Mở thư mục `xiaozhi-app/` bằng **Android Studio** và chờ Gradle sync.
+2. Chạy trên thiết bị/emulator (▶), hoặc dùng `gradle assembleDebug` nếu đã cài Gradle.
+3. ⚙ → nhập cấu hình broker hoặc dán *Config Share JSON* → *Lưu & Kết nối*.
 
-If you already have a XiaoZhi AI chatbot device and have connected to the official server, you can log in to the [xiaozhi.me](https://xiaozhi.me) console for configuration.
+### 7.4 Vision & TTS API (tuỳ chọn)
+```powershell
+cd xiaozhi-vlm
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+Copy-Item .env.example .env         # rồi điền GROQ_API_KEY (hoặc dùng Ollama)
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+- Muốn ESP32 tải file TTS qua LAN: chạy với `--host 0.0.0.0`, đặt `VLM_API_KEY` và nhập cùng giá trị vào ô *X-API-Key* của Web/Desktop.
+- Dùng Ollama: `MODEL_PROVIDER=ollama` và `ollama pull qwen3-vl:2b-instruct`.
+- Kiểm thử: `pip install -r requirements-dev.txt; pytest`.
 
-👉 [Backend Operation Video Tutorial (Old Interface)](https://www.bilibili.com/video/BV1jUCUY2EKM/)
+Biến môi trường chính (`xiaozhi-vlm/.env`):
 
-## Related Open Source Projects
+| Biến | Ý nghĩa |
+|---|---|
+| `MODEL_PROVIDER` | `groq` hoặc `ollama` |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Khoá & model Groq |
+| `OLLAMA_URL`, `OLLAMA_MODEL` | Địa chỉ & model Ollama |
+| `VLM_API_KEY` | Nếu đặt, `/api/detect` và `/api/tts` yêu cầu header `X-API-Key` |
+| `ALLOWED_ORIGINS` | Danh sách origin CORS, phân tách bằng dấu phẩy |
 
-For server deployment on personal computers, refer to the following open-source projects:
+## 8. Lệnh điều khiển & lệnh MCP thoại
 
-- [xinnan-tech/xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp32-server) Python server
-- [joey-zhou/xiaozhi-esp32-server-java](https://github.com/joey-zhou/xiaozhi-esp32-server-java) Java server
-- [AnimeAIChat/xiaozhi-server-go](https://github.com/AnimeAIChat/xiaozhi-server-go) Golang server
-- [hackers365/xiaozhi-esp32-server-golang](https://github.com/hackers365/xiaozhi-esp32-server-golang) Golang server
+Danh sách đầy đủ lệnh MQTT (`chassis`, `light`, `volume`, `chat_text`, `play`, `schedule_*`, `wifi_*`, `reboot`…) và schema `state`/`ack` xem ở [docs/remote-mqtt-protocol.md](docs/remote-mqtt-protocol.md). Đèn (`light` / `self.lamp.turn_on`) **nhấp nháy** khi bật, chu kỳ mặc định 500 ms (`blink_ms`: 100–5000).
 
-Other client projects using the XiaoZhi communication protocol:
+## 9. Bảo mật – không đẩy khoá lên git
 
-- [huangjunsen0406/py-xiaozhi](https://github.com/huangjunsen0406/py-xiaozhi) Python client
-- [TOM88812/xiaozhi-android-client](https://github.com/TOM88812/xiaozhi-android-client) Android client
-- [100askTeam/xiaozhi-linux](http://github.com/100askTeam/xiaozhi-linux) Linux client by 100ask
-- [78/xiaozhi-sf32](https://github.com/78/xiaozhi-sf32) Bluetooth chip firmware by Sichuan
-- [QuecPython/solution-xiaozhiAI](https://github.com/QuecPython/solution-xiaozhiAI) QuecPython firmware by Quectel
+- Khoá API/mật khẩu chỉ đặt trong `xiaozhi-vlm/.env` (đã được `.gitignore`); chỉ commit `.env.example`.
+- `.gitignore` đã chặn `.env*`, `*.pem`, `*.key`, `*.jks`/`*.keystore`, `local.properties`, `google-services.json`, file cấu hình export (`xiaozhi-config*.json`)…
+- Web/Desktop/Android **không lưu** mật khẩu/token nếu không bật *Lưu mật khẩu trên máy này*. Config Share JSON không chứa mật khẩu.
+- Nếu lỡ commit khoá: **thu hồi/đổi khoá ngay** rồi mới xoá khỏi lịch sử git.
+- Kiểm tra trước khi push: `git status` và `git diff --cached`.
 
-Custom Assets Tools:
+## 10. Xử lý sự cố
 
-- [78/xiaozhi-assets-generator](https://github.com/78/xiaozhi-assets-generator) Custom Assets Generator (Wake words, fonts, emojis, backgrounds)
+| Hiện tượng | Cách xử lý |
+|---|---|
+| App báo `Robot: Offline` | Kiểm tra prefix, broker, ACL; xem log MQTT ở tab Hệ thống |
+| Lệnh bị từ chối `Unauthorized` | Auth Token ở app phải trùng token trên thiết bị |
+| Webcam/Vision lỗi CORS | Thêm origin vào `ALLOWED_ORIGINS` (Desktop đóng gói dùng `http://tauri.localhost`) |
+| ESP32 không phát được TTS | Dùng IP LAN (nút *Dò IP*), chạy uvicorn `--host 0.0.0.0` |
+| Mất Wi-Fi | Giữ BOOT 5 giây hoặc chờ 60 giây để vào hotspot cấu hình |
+| `idf.py` không tìm thấy | Chạy lại `export.ps1`/`export.sh` của ESP-IDF ≥ 6.0.1 |
 
-## About the Project
+## 11. Tài liệu liên quan
 
-This is an open-source ESP32 project, released under the MIT license, allowing anyone to use it for free, including for commercial purposes.
-
-We hope this project helps everyone understand AI hardware development and apply rapidly evolving large language models to real hardware devices.
-
-If you have any ideas or suggestions, please feel free to raise Issues or join our [Discord](https://discord.gg/C759fGMBcZ) or QQ group: 1095994019
-
-## Star History
-
-<a href="https://star-history.com/#78/xiaozhi-esp32&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=78/xiaozhi-esp32&type=Date" />
- </picture>
-</a>
+- Thêm board mới: [docs/custom-board.md](docs/custom-board.md)
+- Âm thanh: [main/audio/README.md](main/audio/README.md)
+- Giao thức: [docs/websocket.md](docs/websocket.md), [docs/mqtt-udp.md](docs/mqtt-udp.md), [docs/mcp-protocol.md](docs/mcp-protocol.md)
+- Quy ước code: [docs/code_style.md](docs/code_style.md)

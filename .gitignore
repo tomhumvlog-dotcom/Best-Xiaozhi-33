@@ -8,7 +8,6 @@ dist/
 sdkconfig.old
 sdkconfig
 dependencies.lock
-.env
 releases/
 main/assets/lang_config.h
 main/mmap_generate_emoji.h
@@ -18,3 +17,58 @@ main/mmap_generate_emoji.h
 *.bin
 mmap_generate_*.h
 .clangd
+
+# ---------------------------------------------------------------------------
+# Secrets & credentials (never commit these)
+# ---------------------------------------------------------------------------
+# Environment files (API keys such as GROQ_API_KEY, VLM_API_KEY, MQTT passwords)
+.env
+.env.*
+!.env.example
+*.env
+!*.env.example
+.envrc
+
+# Generic secret / credential files
+secrets/
+secret.*
+secrets.*
+*.secret
+*.secrets
+credentials.json
+service-account*.json
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_ed25519
+
+# Android signing & local config
+local.properties
+keystore.properties
+google-services.json
+*.jks
+*.keystore
+
+# Exported / local app configuration that may hold broker passwords or tokens
+xiaozhi-config*.json
+*.local.json
+*.local
+
+# ---------------------------------------------------------------------------
+# Sub-projects: build output, caches, virtualenvs
+# ---------------------------------------------------------------------------
+node_modules/
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.gradle/
+.idea/
+*.iml
+xiaozhi-desktop/src-tauri/target/
+xiaozhi-desktop/src-tauri/gen/schemas/

@@ -4,6 +4,7 @@
 #include <esp_timer.h>
 #include <mqtt_client.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <expected>
 #include <functional>
@@ -19,11 +20,14 @@ struct RemoteMqttConfig {
     std::string password;
     std::string prefix;
     std::string client_id;
+    std::string auth_token;
 };
 
 struct RemoteMqttCallbacks {
     std::function<bool(const std::string& action, int duration_ms)> on_chassis;
-    std::function<bool(bool on)> on_light;
+    std::function<bool(bool on, int blink_ms)> on_light;
+    std::function<bool()> is_light_on;
+    std::function<int()> get_light_blink_ms;
     std::function<bool(const std::string& mode, int interval_ms)> on_display_mode;
     std::function<bool()> is_animated_mode;
     std::function<std::string()> on_schedule_list;
@@ -32,6 +36,12 @@ struct RemoteMqttCallbacks {
         on_schedule_add;
     std::function<std::string(int id, bool& ok)> on_schedule_delete;
     std::function<bool(const std::string& items_json)> on_schedule_replace;
+    std::function<std::string()> on_wifi_scan;
+    std::function<bool(const std::string& ssid, const std::string& password, std::string& msg)>
+        on_wifi_add;
+    std::function<bool(int index, const std::string& ssid, std::string& msg)> on_wifi_select;
+    std::function<bool(int index, const std::string& ssid, std::string& msg)> on_wifi_delete;
+    std::function<void()> on_wifi_config_mode;
 };
 
 class RemoteMqttClient {
@@ -75,6 +85,7 @@ private:
 
     bool network_connected_ = false;
     bool connected_ = false;
+    std::atomic<bool> wifi_scan_in_progress_{false};
     std::string last_error_;
 
     std::string rx_topic_;

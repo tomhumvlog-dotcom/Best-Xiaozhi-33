@@ -6,17 +6,19 @@
 #include "button.h"
 #include "config.h"
 #include "mcp_server.h"
-#include "lamp_controller.h"
 #include "led/single_led.h"
 #include "assets/lang_config.h"
 #include "settings.h"
 #include "remote_mqtt_client.h"
+#include "web_server.h"
 
 #include <esp_log.h>
 #include <esp_random.h>
-#include <esp_rom_sys.h>
 #include <esp_timer.h>
 #include <esp_netif_sntp.h>
+#include <esp_wifi.h>
+#include <ssid_manager.h>
+#include <wifi_manager.h>
 #include <driver/gpio.h>
 #include <driver/i2c_master.h>
 #include <esp_lcd_panel_ops.h>
@@ -54,10 +56,13 @@ private:
     Button volume_up_button_;
     Button volume_down_button_;
     QueueHandle_t motor_command_queue_ = nullptr;
-    std::atomic<bool> obstacle_blocked_{false};
-    std::atomic<int> obstacle_distance_cm_{-1};
     std::mutex schedule_mutex_;
+    std::mutex lamp_mutex_;
     std::unique_ptr<RemoteMqttClient> remote_mqtt_;
+    esp_timer_handle_t lamp_blink_timer_ = nullptr;
+    std::atomic<bool> light_on_{false};
+    std::atomic<int> light_blink_ms_{500};
+    bool light_gpio_level_ = false;
     bool time_sync_started_ = false;
     bool is_animated_mode_ = false;
 
@@ -166,7 +171,8 @@ private:
                     ESP_LOGI(TAG, "Already in WiFi configuration mode");
                     return;
                 }
-                if (state == kDeviceStateConnecting || state == kDeviceStateActivating) {
+                if (state == kDeviceStateConnecting || state == kDeviceStateActivating ||
+                    state == kDeviceStateFatalError) {
                     if (!app.SetDeviceState(kDeviceStateIdle)) {
                         ESP_LOGE(TAG, "Could not leave current device state for WiFi configuration");
                         return;
@@ -484,10 +490,87 @@ private:
         }
     }
 
-    void InitializeTools() {
-        static LampController lamp(LAMP_GPIO);
+    static void LampBlinkTimerCallback(void* arg) {
+        auto* board = static_cast<CompactWifiBoard*>(arg);
+        if (board == nullptr || !board->light_on_.load(std::memory_order_relaxed)) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(board->lamp_mutex_);
+        board->light_gpio_level_ = !board->light_gpio_level_;
+        gpio_set_level(LAMP_GPIO, board->light_gpio_level_ ? 1 : 0);
+    }
 
+    void InitializeLamp() {
+        gpio_config_t lamp_config = {
+            .pin_bit_mask = (1ULL << LAMP_GPIO),
+            .mode = GPIO_MODE_OUTPUT,
+            .pull_up_en = GPIO_PULLUP_DISABLE,
+            .pull_down_en = GPIO_PULLDOWN_DISABLE,
+            .intr_type = GPIO_INTR_DISABLE,
+        };
+        ESP_ERROR_CHECK(gpio_config(&lamp_config));
+        gpio_set_level(LAMP_GPIO, 0);
+
+        esp_timer_create_args_t timer_args = {
+            .callback = &CompactWifiBoard::LampBlinkTimerCallback,
+            .arg = this,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "lamp_blink",
+            .skip_unhandled_events = true,
+        };
+        ESP_ERROR_CHECK(esp_timer_create(&timer_args, &lamp_blink_timer_));
+    }
+
+    bool SetLightState(bool on, int blink_ms) {
+        int clamped_ms = blink_ms;
+        if (clamped_ms < 100) clamped_ms = 100;
+        if (clamped_ms > 5000) clamped_ms = 5000;
+
+        std::lock_guard<std::mutex> lock(lamp_mutex_);
+        light_blink_ms_.store(clamped_ms, std::memory_order_relaxed);
+        light_on_.store(on, std::memory_order_relaxed);
+
+        if (lamp_blink_timer_ != nullptr) {
+            esp_timer_stop(lamp_blink_timer_);
+        }
+
+        if (on) {
+            light_gpio_level_ = true;
+            gpio_set_level(LAMP_GPIO, 1);
+            if (lamp_blink_timer_ != nullptr) {
+                esp_timer_start_periodic(lamp_blink_timer_,
+                                         static_cast<uint64_t>(clamped_ms) * 1000ULL);
+            }
+            ESP_LOGI(TAG, "Lamp ON (blinking every %d ms)", clamped_ms);
+        } else {
+            light_gpio_level_ = false;
+            gpio_set_level(LAMP_GPIO, 0);
+            ESP_LOGI(TAG, "Lamp OFF");
+        }
+        return true;
+    }
+
+    void InitializeTools() {
         auto& mcp_server = McpServer::GetInstance();
+        mcp_server.AddTool(
+            "self.lamp.get_state", "Get the power state and blink interval of the lamp",
+            PropertyList(), [this](const PropertyList&) -> ReturnValue {
+                return std::string("{\"power\": ") +
+                       (light_on_.load(std::memory_order_relaxed) ? "true" : "false") +
+                       ", \"blink_ms\": " +
+                       std::to_string(light_blink_ms_.load(std::memory_order_relaxed)) + "}";
+            });
+        mcp_server.AddTool(
+            "self.lamp.turn_on", "Turn on the lamp in blinking mode (bật đèn nhấp nháy)",
+            PropertyList({Property("blink_ms", kPropertyTypeInteger, 500, 100, 5000)}),
+            [this](const PropertyList& properties) -> ReturnValue {
+                return SetLightState(true, properties["blink_ms"].value<int>());
+            });
+        mcp_server.AddTool(
+            "self.lamp.turn_off", "Turn off the lamp", PropertyList(),
+            [this](const PropertyList&) -> ReturnValue {
+                return SetLightState(false, light_blink_ms_.load(std::memory_order_relaxed));
+            });
         mcp_server.AddTool(
             "self.schedule.add",
             "Remember and remind about an item at local Bangkok time. Format: YYYY-MM-DD HH:MM. "
@@ -677,87 +760,12 @@ private:
         gpio_set_level(MOTOR_M2_IN2_GPIO, m2_in2);
     }
 
-    static void SetTurnSignals(int left, int right) {
-        gpio_set_level(TURN_SIGNAL_LEFT_GPIO, left);
-        gpio_set_level(TURN_SIGNAL_RIGHT_GPIO, right);
-    }
-
-    static bool IsLeftTurnAction(MotorAction action) {
-        return action == MotorAction::TurnLeft || action == MotorAction::TurnAround;
-    }
-
-    static int MeasureObstacleDistanceCm() {
-        gpio_set_level(OBSTACLE_SENSOR_TRIG_GPIO, 0);
-        esp_rom_delay_us(2);
-        gpio_set_level(OBSTACLE_SENSOR_TRIG_GPIO, 1);
-        esp_rom_delay_us(10);
-        gpio_set_level(OBSTACLE_SENSOR_TRIG_GPIO, 0);
-
-        const int64_t timeout_us = 30000;
-        int64_t wait_started = esp_timer_get_time();
-        while (gpio_get_level(OBSTACLE_SENSOR_ECHO_GPIO) == 0) {
-            if (esp_timer_get_time() - wait_started >= timeout_us) {
-                return -1;
-            }
-        }
-
-        const int64_t pulse_started = esp_timer_get_time();
-        while (gpio_get_level(OBSTACLE_SENSOR_ECHO_GPIO) != 0) {
-            if (esp_timer_get_time() - pulse_started >= timeout_us) {
-                return -1;
-            }
-        }
-
-        const int64_t pulse_duration_us = esp_timer_get_time() - pulse_started;
-        return static_cast<int>(pulse_duration_us / 58);
-    }
-
-    static void ObstacleSensorTask(void* arg) {
-        auto* board = static_cast<CompactWifiBoard*>(arg);
-        gpio_config_t trigger_config = {
-            .pin_bit_mask = 1ULL << OBSTACLE_SENSOR_TRIG_GPIO,
-            .mode = GPIO_MODE_OUTPUT,
-            .pull_up_en = GPIO_PULLUP_DISABLE,
-            .pull_down_en = GPIO_PULLDOWN_DISABLE,
-            .intr_type = GPIO_INTR_DISABLE,
-        };
-        gpio_config_t echo_config = {
-            .pin_bit_mask = 1ULL << OBSTACLE_SENSOR_ECHO_GPIO,
-            .mode = GPIO_MODE_INPUT,
-            .pull_up_en = GPIO_PULLUP_DISABLE,
-            .pull_down_en = GPIO_PULLDOWN_DISABLE,
-            .intr_type = GPIO_INTR_DISABLE,
-        };
-        if (gpio_config(&trigger_config) != ESP_OK || gpio_config(&echo_config) != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to configure HY-SRF05 GPIOs");
-            vTaskDelete(nullptr);
-            return;
-        }
-
-        gpio_set_level(OBSTACLE_SENSOR_TRIG_GPIO, 0);
-        ESP_LOGI(TAG, "HY-SRF05 initialized (TRIG=%d, ECHO=%d, stop=%d cm)",
-                 OBSTACLE_SENSOR_TRIG_GPIO, OBSTACLE_SENSOR_ECHO_GPIO,
-                 OBSTACLE_STOP_DISTANCE_CM);
-
-        while (true) {
-            const int distance_cm = MeasureObstacleDistanceCm();
-            board->obstacle_distance_cm_.store(distance_cm, std::memory_order_relaxed);
-            board->obstacle_blocked_.store(distance_cm > 0 &&
-                                               distance_cm <= OBSTACLE_STOP_DISTANCE_CM,
-                                           std::memory_order_relaxed);
-            vTaskDelay(pdMS_TO_TICKS(100));
-        }
-    }
-
     static void MotorControlTask(void* arg) {
-        constexpr TickType_t kBlinkIntervalTicks = pdMS_TO_TICKS(200);
         auto* board = static_cast<CompactWifiBoard*>(arg);
         MotorAction current_action = MotorAction::Stop;
         TickType_t deadline = 0;
         bool wiggle_state = false;
-        bool turn_signal_on = false;
         TickType_t next_wiggle_toggle = 0;
-        TickType_t next_blink_toggle = 0;
         TickType_t next_random_wiggle =
             xTaskGetTickCount() + pdMS_TO_TICKS(5000 + (esp_random() % 15000));
         int last_gaze = 0;
@@ -765,34 +773,25 @@ private:
         while (true) {
             MotorCommand command;
             TickType_t now = xTaskGetTickCount();
-            
+
             // Default wait is 100ms so we can poll gaze changes
             TickType_t wait_ticks = pdMS_TO_TICKS(100);
-            
+
             if (current_action != MotorAction::Stop) {
                 if (current_action == MotorAction::Wiggle) {
                     TickType_t earliest = (deadline < next_wiggle_toggle) ? deadline : next_wiggle_toggle;
-                    wait_ticks = (earliest > now) ? (earliest - now) : 0;
-                } else if (IsLeftTurnAction(current_action) || current_action == MotorAction::TurnRight) {
-                    TickType_t earliest = (deadline < next_blink_toggle) ? deadline : next_blink_toggle;
                     wait_ticks = (earliest > now) ? (earliest - now) : 0;
                 } else {
                     wait_ticks = (deadline > now) ? (deadline - now) : 0;
                 }
             }
-            
+
             // Limit wait to 100ms for polling gaze
             if (wait_ticks > pdMS_TO_TICKS(100)) {
                 wait_ticks = pdMS_TO_TICKS(100);
             }
 
             if (xQueueReceive(board->motor_command_queue_, &command, wait_ticks) == pdPASS) {
-                if (command.action == MotorAction::Forward &&
-                    board->obstacle_blocked_.load(std::memory_order_relaxed)) {
-                    ESP_LOGW(TAG, "Forward motion blocked by obstacle within %d cm",
-                             OBSTACLE_STOP_DISTANCE_CM);
-                    command.action = MotorAction::Stop;
-                }
                 current_action = command.action;
                 now = xTaskGetTickCount();
                 deadline = now + pdMS_TO_TICKS(command.duration_ms);
@@ -805,74 +804,40 @@ private:
                     wiggle_state = false;
                     next_wiggle_toggle = now + pdMS_TO_TICKS(150);
                     SetMotorInputs(1, 0, 0, 1);
-                    SetTurnSignals(1, 0);
                 } else {
                     switch (current_action) {
                         case MotorAction::Forward:
                             SetMotorInputs(0, 1, 0, 1);
-                            turn_signal_on = false;
-                            SetTurnSignals(0, 0);
                             break;
                         case MotorAction::Backward:
                             SetMotorInputs(1, 0, 1, 0);
-                            turn_signal_on = false;
-                            SetTurnSignals(0, 0);
                             break;
                         case MotorAction::TurnAround:
                         case MotorAction::TurnLeft:
                             SetMotorInputs(1, 0, 0, 1);
-                            turn_signal_on = true;
-                            next_blink_toggle = now + kBlinkIntervalTicks;
-                            SetTurnSignals(1, 0);
                             break;
                         case MotorAction::TurnRight:
                             SetMotorInputs(0, 1, 1, 0);
-                            turn_signal_on = true;
-                            next_blink_toggle = now + kBlinkIntervalTicks;
-                            SetTurnSignals(0, 1);
                             break;
                         case MotorAction::Stop:
                         default:
                             SetMotorInputs(0, 0, 0, 0);
-                            turn_signal_on = false;
-                            SetTurnSignals(0, 0);
                             break;
                     }
                 }
-            } else if (current_action == MotorAction::Forward &&
-                       board->obstacle_blocked_.load(std::memory_order_relaxed)) {
-                ESP_LOGW(TAG, "Stopping forward motion: obstacle within %d cm",
-                         OBSTACLE_STOP_DISTANCE_CM);
-                current_action = MotorAction::Stop;
-                SetMotorInputs(0, 0, 0, 0);
-                turn_signal_on = false;
-                SetTurnSignals(0, 0);
             } else if (current_action != MotorAction::Stop) {
                 now = xTaskGetTickCount();
                 if (now >= deadline) {
                     current_action = MotorAction::Stop;
                     SetMotorInputs(0, 0, 0, 0);
-                    turn_signal_on = false;
-                    SetTurnSignals(0, 0);
                     next_random_wiggle = now + pdMS_TO_TICKS(5000 + (esp_random() % 15000));
                 } else if (current_action == MotorAction::Wiggle && now >= next_wiggle_toggle) {
                     wiggle_state = !wiggle_state;
                     next_wiggle_toggle = now + pdMS_TO_TICKS(150);
                     if (wiggle_state) {
                         SetMotorInputs(0, 1, 1, 0);
-                        SetTurnSignals(0, 1);
                     } else {
                         SetMotorInputs(1, 0, 0, 1);
-                        SetTurnSignals(1, 0);
-                    }
-                } else if ((IsLeftTurnAction(current_action) || current_action == MotorAction::TurnRight) &&
-                           now >= next_blink_toggle) {
-                    turn_signal_on = !turn_signal_on;
-                    next_blink_toggle = now + kBlinkIntervalTicks;
-                    if (current_action == MotorAction::TurnRight) {
-                        SetTurnSignals(0, turn_signal_on ? 1 : 0);
-                    } else {
-                        SetTurnSignals(turn_signal_on ? 1 : 0, 0);
                     }
                 }
             } else if (Application::GetInstance().GetDeviceState() == kDeviceStateIdle) {
@@ -888,19 +853,13 @@ private:
                             current_action = MotorAction::TurnLeft;
                             now = xTaskGetTickCount();
                             deadline = now + pdMS_TO_TICKS(150);
-                            turn_signal_on = true;
-                            next_blink_toggle = now + kBlinkIntervalTicks;
                             SetMotorInputs(1, 0, 0, 1);
-                            SetTurnSignals(1, 0);
                         } else if (current_gaze > 0) {
                             // Look right -> Turn Right briefly
                             current_action = MotorAction::TurnRight;
                             now = xTaskGetTickCount();
                             deadline = now + pdMS_TO_TICKS(150);
-                            turn_signal_on = true;
-                            next_blink_toggle = now + kBlinkIntervalTicks;
                             SetMotorInputs(0, 1, 1, 0);
-                            SetTurnSignals(0, 1);
                         }
                     }
                 }
@@ -912,7 +871,6 @@ private:
                     wiggle_state = false;
                     next_wiggle_toggle = now + pdMS_TO_TICKS(150);
                     SetMotorInputs(1, 0, 0, 1);
-                    SetTurnSignals(1, 0);
                 }
             } else {
                 next_random_wiggle = xTaskGetTickCount() + pdMS_TO_TICKS(5000 + (esp_random() % 15000));
@@ -923,8 +881,7 @@ private:
     void InitializeMotors() {
         gpio_config_t motor_gpio_config = {
             .pin_bit_mask = (1ULL << MOTOR_M1_IN1_GPIO) | (1ULL << MOTOR_M1_IN2_GPIO) |
-                            (1ULL << MOTOR_M2_IN1_GPIO) | (1ULL << MOTOR_M2_IN2_GPIO) |
-                            (1ULL << TURN_SIGNAL_LEFT_GPIO) | (1ULL << TURN_SIGNAL_RIGHT_GPIO),
+                            (1ULL << MOTOR_M2_IN1_GPIO) | (1ULL << MOTOR_M2_IN2_GPIO),
             .mode = GPIO_MODE_OUTPUT,
             .pull_up_en = GPIO_PULLUP_DISABLE,
             .pull_down_en = GPIO_PULLDOWN_DISABLE,
@@ -932,7 +889,6 @@ private:
         };
         ESP_ERROR_CHECK(gpio_config(&motor_gpio_config));
         SetMotorInputs(0, 0, 0, 0);
-        SetTurnSignals(0, 0);
 
         motor_command_queue_ = xQueueCreate(1, sizeof(MotorCommand));
         if (motor_command_queue_ == nullptr) {
@@ -945,15 +901,24 @@ private:
         if (result != pdPASS) {
             ESP_LOGE(TAG, "Failed to start motor control task");
         } else {
-            ESP_LOGI(TAG, "Motors initialized on GPIOs %d,%d,%d,%d (turn signals %d,%d)",
-                     MOTOR_M1_IN1_GPIO, MOTOR_M1_IN2_GPIO, MOTOR_M2_IN1_GPIO, MOTOR_M2_IN2_GPIO,
-                     TURN_SIGNAL_LEFT_GPIO, TURN_SIGNAL_RIGHT_GPIO);
+            ESP_LOGI(TAG, "Motors initialized on GPIOs %d,%d,%d,%d",
+                     MOTOR_M1_IN1_GPIO, MOTOR_M1_IN2_GPIO, MOTOR_M2_IN1_GPIO, MOTOR_M2_IN2_GPIO);
         }
+    }
 
-        result = xTaskCreate(ObstacleSensorTask, "obstacle_sensor", 3072, this, 2, nullptr);
-        if (result != pdPASS) {
-            ESP_LOGE(TAG, "Failed to start HY-SRF05 task");
+    int ResolveWifiIndex(int index, const std::string& ssid) {
+        auto list = SsidManager::GetInstance().GetSsidList();
+        if (index >= 0 && index < static_cast<int>(list.size())) {
+            return index;
         }
+        if (!ssid.empty()) {
+            for (size_t i = 0; i < list.size(); ++i) {
+                if (list[i].ssid == ssid) {
+                    return static_cast<int>(i);
+                }
+            }
+        }
+        return -1;
     }
 
     void InitializeRemoteMqtt() {
@@ -961,7 +926,14 @@ private:
         callbacks.on_chassis = [this](const std::string& action, int duration_ms) {
             return ControlChassis(action, duration_ms);
         };
-        callbacks.on_light = [this](bool on) { return ControlLight(on); };
+        callbacks.on_light = [this](bool on, int blink_ms) {
+            return SetLightState(on, blink_ms > 0 ? blink_ms
+                                                  : light_blink_ms_.load(std::memory_order_relaxed));
+        };
+        callbacks.is_light_on = [this]() { return light_on_.load(std::memory_order_relaxed); };
+        callbacks.get_light_blink_ms = [this]() {
+            return light_blink_ms_.load(std::memory_order_relaxed);
+        };
         callbacks.on_display_mode = [this](const std::string& mode, int interval_ms) {
             auto* base_display = GetDisplay();
             if (base_display == nullptr || !base_display->IsMonochrome()) {
@@ -1011,15 +983,108 @@ private:
             }
             return SaveScheduleItems(arr.get());
         };
+        callbacks.on_wifi_scan = []() -> std::string {
+            wifi_scan_config_t scan_config = {};
+            scan_config.show_hidden = false;
+            scan_config.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+            if (esp_wifi_scan_start(&scan_config, true) != ESP_OK) {
+                return "[]";
+            }
+            uint16_t ap_count = 0;
+            esp_wifi_scan_get_ap_num(&ap_count);
+            CJsonUniquePtr arr(cJSON_CreateArray());
+            if (arr != nullptr && ap_count > 0) {
+                if (ap_count > 20) ap_count = 20;
+                std::vector<wifi_ap_record_t> records(ap_count);
+                if (esp_wifi_scan_get_ap_records(&ap_count, records.data()) == ESP_OK) {
+                    for (uint16_t i = 0; i < ap_count; ++i) {
+                        cJSON* obj = cJSON_CreateObject();
+                        if (obj != nullptr) {
+                            cJSON_AddStringToObject(obj, "ssid",
+                                                    reinterpret_cast<const char*>(records[i].ssid));
+                            cJSON_AddNumberToObject(obj, "rssi", records[i].rssi);
+                            cJSON_AddItemToArray(arr.get(), obj);
+                        }
+                    }
+                }
+            }
+            CJsonStringUniquePtr printed(arr != nullptr ? cJSON_PrintUnformatted(arr.get()) : nullptr);
+            return printed != nullptr ? std::string(printed.get()) : std::string("[]");
+        };
+        callbacks.on_wifi_add = [](const std::string& ssid, const std::string& password,
+                                   std::string& msg) -> bool {
+            if (ssid.empty() || ssid.size() > 32) {
+                msg = "Invalid SSID";
+                return false;
+            }
+            if (password.size() > 64) {
+                msg = "Password too long";
+                return false;
+            }
+            SsidManager::GetInstance().AddSsid(ssid, password);
+            msg = "Saved Wi-Fi: " + ssid;
+            return true;
+        };
+        callbacks.on_wifi_select = [this](int index, const std::string& ssid,
+                                          std::string& msg) -> bool {
+            int resolved = ResolveWifiIndex(index, ssid);
+            if (resolved < 0) {
+                msg = "Saved Wi-Fi not found";
+                return false;
+            }
+            SsidManager::GetInstance().SetDefaultSsid(resolved);
+            msg = "Selected default Wi-Fi; rebooting to connect";
+            return true;
+        };
+        callbacks.on_wifi_delete = [this](int index, const std::string& ssid,
+                                          std::string& msg) -> bool {
+            int resolved = ResolveWifiIndex(index, ssid);
+            if (resolved < 0) {
+                msg = "Saved Wi-Fi not found";
+                return false;
+            }
+            SsidManager::GetInstance().RemoveSsid(resolved);
+            msg = "Deleted saved Wi-Fi";
+            return true;
+        };
+        callbacks.on_wifi_config_mode = [this]() { RequestWifiConfigMode(); };
         remote_mqtt_ = std::make_unique<RemoteMqttClient>(std::move(callbacks));
     }
 
 public:
+    ~CompactWifiBoard() override {
+        if (lamp_blink_timer_ != nullptr) {
+            esp_timer_stop(lamp_blink_timer_);
+            esp_timer_delete(lamp_blink_timer_);
+            lamp_blink_timer_ = nullptr;
+        }
+    }
+
+    void RequestWifiConfigMode() override {
+        Application::GetInstance().Schedule([this]() {
+            auto& app = Application::GetInstance();
+            auto state = app.GetDeviceState();
+            if (state == kDeviceStateWifiConfiguring) {
+                return;
+            }
+            if (state == kDeviceStateConnecting || state == kDeviceStateActivating ||
+                state == kDeviceStateFatalError) {
+                if (!app.SetDeviceState(kDeviceStateIdle)) {
+                    ESP_LOGE(TAG, "Failed to transition to idle before WiFi config mode");
+                    return;
+                }
+            }
+            EnterWifiConfigMode();
+        });
+    }
+
     void SetNetworkEventCallback(NetworkEventCallback callback) override {
         WifiBoard::SetNetworkEventCallback(
             [this, callback = std::move(callback)](NetworkEvent event,
                                                    const std::string& data) {
                 if (event == NetworkEvent::Connected) {
+                    Application::GetInstance().Schedule(
+                        []() { WebServer::GetInstance().Start(80); });
                     if (!time_sync_started_) {
                         InitializeTimeSync();
                     }
@@ -1030,6 +1095,16 @@ public:
                     if (remote_mqtt_) {
                         remote_mqtt_->OnNetworkDisconnected();
                     }
+                } else if (event == NetworkEvent::WifiConfigModeEnter) {
+                    if (remote_mqtt_) {
+                        remote_mqtt_->OnNetworkDisconnected();
+                    }
+                    // Avoid port 80 conflict with WifiManager's captive portal while keeping
+                    // Offline AP robot control available at http://192.168.4.1:8080
+                    Application::GetInstance().Schedule(
+                        []() { WebServer::GetInstance().RestartOnPort(8080); });
+                } else if (event == NetworkEvent::WifiConfigModeExit) {
+                    Application::GetInstance().Schedule([]() { WebServer::GetInstance().Stop(); });
                 }
                 if (callback) {
                     callback(event, data);
@@ -1045,6 +1120,7 @@ public:
         InitializeDisplayI2c();
         InitializeSsd1306Display();
         InitializeButtons();
+        InitializeLamp();
         InitializeTools();
         InitializeMotors();
         InitializeScheduleReminders();
@@ -1096,13 +1172,15 @@ public:
     }
 
     virtual bool ControlLight(bool on) override {
-        gpio_set_level(LAMP_GPIO, on ? 1 : 0);
-        ESP_LOGI(TAG, "ControlLight: %s", on ? "ON" : "OFF");
-        return true;
+        return SetLightState(on, light_blink_ms_.load(std::memory_order_relaxed));
     }
 
-    int GetObstacleDistanceCm() const override {
-        return obstacle_distance_cm_.load(std::memory_order_relaxed);
+    bool IsLightOn() const override {
+        return light_on_.load(std::memory_order_relaxed);
+    }
+
+    int GetLightBlinkMs() const override {
+        return light_blink_ms_.load(std::memory_order_relaxed);
     }
 
     void ReloadRemoteMqtt() override {

@@ -8,16 +8,20 @@
 #include "display.h"
 #include "settings.h"
 #include "ssid_manager.h"
+#include "wifi_manager.h"
 
 #include <esp_crt_bundle.h>
 #include <esp_log.h>
 #include <esp_mac.h>
 #include <esp_netif.h>
 #include <esp_system.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -125,6 +129,17 @@ std::string ExtractRequestId(cJSON* root) {
     }
     return {};
 }
+
+bool ConstantTimeEquals(const std::string& a, const std::string& b) {
+    const size_t max_len = a.size() > b.size() ? a.size() : b.size();
+    unsigned char diff = static_cast<unsigned char>(a.size() ^ b.size());
+    for (size_t i = 0; i < max_len; ++i) {
+        unsigned char ca = i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
+        unsigned char cb = i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
+        diff |= static_cast<unsigned char>(ca ^ cb);
+    }
+    return diff == 0;
+}
 }  // namespace
 
 RemoteMqttClient::RemoteMqttClient(RemoteMqttCallbacks callbacks)
@@ -203,8 +218,9 @@ RemoteMqttConfig RemoteMqttClient::LoadConfig() {
     }
     cfg.client_id = settings.GetString("client_id", "");
     if (cfg.client_id.empty()) {
-        cfg.client_id = "xiaozhi-remote-" + GetMacHex6();
+        cfg.client_id = "xiaozhi-esp32-" + GetMacHex6();
     }
+    cfg.auth_token = settings.GetString("auth_token", "");
     return cfg;
 }
 
@@ -307,9 +323,19 @@ void RemoteMqttClient::StartLocked() {
         return;
     }
 
-    ESP_LOGI(TAG, "Remote MQTT started (%s://%s:%d, prefix=%s)",
-             (cfg.use_tls || cfg.port == 8883) ? "mqtts" : "mqtt", cfg.host.c_str(), cfg.port,
-             cfg.prefix.c_str());
+    const bool use_tls = (cfg.use_tls || cfg.port == 8883);
+    if (!use_tls) {
+        ESP_LOGW(TAG, "SECURITY WARNING: Remote MQTT is running WITHOUT TLS (%s:%d)",
+                 cfg.host.c_str(), cfg.port);
+    }
+    if (cfg.username.empty() && cfg.auth_token.empty()) {
+        ESP_LOGW(TAG,
+                 "SECURITY WARNING: Remote MQTT has no username and no auth_token; "
+                 "anyone knowing prefix '%s' can send commands",
+                 cfg.prefix.c_str());
+    }
+    ESP_LOGI(TAG, "Remote MQTT started (%s://%s:%d, prefix=%s)", use_tls ? "mqtts" : "mqtt",
+             cfg.host.c_str(), cfg.port, cfg.prefix.c_str());
 }
 
 void RemoteMqttClient::StopLocked() {
@@ -340,7 +366,8 @@ bool RemoteMqttClient::IsConnected() const {
 
 std::string RemoteMqttClient::GetStatusJson() const {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    RemoteMqttConfig cfg = (config_.host.empty() && config_.prefix.empty()) ? LoadConfig() : config_;
+    RemoteMqttConfig cfg =
+        (config_.host.empty() && config_.prefix.empty()) ? LoadConfig() : config_;
     std::string cmd_topic = cmd_topic_.empty() ? (cfg.prefix + "/cmd") : cmd_topic_;
     std::string state_topic = state_topic_.empty() ? (cfg.prefix + "/state") : state_topic_;
     std::string ack_topic = ack_topic_.empty() ? (cfg.prefix + "/ack") : ack_topic_;
@@ -358,6 +385,7 @@ std::string RemoteMqttClient::GetStatusJson() const {
     cJSON_AddBoolToObject(root.get(), "use_tls", cfg.use_tls || cfg.port == 8883);
     cJSON_AddStringToObject(root.get(), "username", cfg.username.c_str());
     cJSON_AddBoolToObject(root.get(), "has_password", !cfg.password.empty());
+    cJSON_AddBoolToObject(root.get(), "has_auth_token", !cfg.auth_token.empty());
     cJSON_AddStringToObject(root.get(), "prefix", cfg.prefix.c_str());
     cJSON_AddStringToObject(root.get(), "client_id", cfg.client_id.c_str());
     cJSON_AddStringToObject(root.get(), "cmd_topic", cmd_topic.c_str());
@@ -448,9 +476,11 @@ void RemoteMqttClient::HandleEvent(esp_mqtt_event_handle_t event) {
                 std::string payload = std::move(rx_payload_);
                 rx_topic_.clear();
                 rx_payload_.clear();
+                std::string cmd_topic;
                 std::string vision_response_topic;
                 {
                     std::lock_guard<std::mutex> lock(state_mutex_);
+                    cmd_topic = cmd_topic_;
                     vision_response_topic = config_.prefix + "/vision/response";
                 }
                 if (topic == vision_response_topic) {
@@ -464,8 +494,10 @@ void RemoteMqttClient::HandleEvent(esp_mqtt_event_handle_t event) {
                             vision_cv_.notify_one();
                         }
                     }
-                } else {
+                } else if (topic == cmd_topic) {
                     HandleCommandMessage(event->client, topic, payload);
+                } else {
+                    ESP_LOGW(TAG, "Ignoring unexpected MQTT topic: %s", topic.c_str());
                 }
             }
             break;
@@ -514,6 +546,15 @@ std::string RemoteMqttClient::BuildStateJson() const {
 
     DeviceState state = app.GetDeviceState();
     bool animated = callbacks_.is_animated_mode ? callbacks_.is_animated_mode() : false;
+    bool light_on = callbacks_.is_light_on ? callbacks_.is_light_on() : board.IsLightOn();
+    int light_blink_ms =
+        callbacks_.get_light_blink_ms ? callbacks_.get_light_blink_ms() : board.GetLightBlinkMs();
+    std::string wifi_ssid = WifiManager::GetInstance().GetSsid();
+    bool auth_required = false;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        auth_required = !config_.auth_token.empty();
+    }
 
     CJsonUniquePtr root(cJSON_CreateObject());
     if (root == nullptr) {
@@ -530,8 +571,11 @@ std::string RemoteMqttClient::BuildStateJson() const {
     cJSON_AddNumberToObject(root.get(), "uptime",
                             static_cast<double>(esp_timer_get_time() / 1000000ULL));
     cJSON_AddStringToObject(root.get(), "ip", ip_str);
-    cJSON_AddNumberToObject(root.get(), "distance_cm", board.GetObstacleDistanceCm());
     cJSON_AddStringToObject(root.get(), "display_mode", animated ? "animated" : "default");
+    cJSON_AddBoolToObject(root.get(), "light_on", light_on);
+    cJSON_AddNumberToObject(root.get(), "light_blink_ms", light_blink_ms);
+    cJSON_AddStringToObject(root.get(), "wifi_ssid", wifi_ssid.c_str());
+    cJSON_AddBoolToObject(root.get(), "auth_required", auth_required);
 
     CJsonStringUniquePtr printed(cJSON_PrintUnformatted(root.get()));
     return printed != nullptr ? std::string(printed.get()) : std::string("{}");
@@ -598,12 +642,17 @@ std::expected<std::string, std::string> RemoteMqttClient::DetectObjects(
     }
     cJSON* result = cJSON_GetObjectItem(response.get(), "result");
     cJSON* objects = cJSON_IsObject(result) ? cJSON_GetObjectItem(result, "objects") : nullptr;
-    if (!cJSON_IsArray(objects)) {
-        return std::unexpected("Detection response is missing objects[]");
+    cJSON* description =
+        cJSON_IsObject(result) ? cJSON_GetObjectItem(result, "description") : nullptr;
+    if (cJSON_IsString(description) && description->valuestring != nullptr &&
+        description->valuestring[0] != '\0') {
+        return std::string(description->valuestring);
     }
-    CJsonStringUniquePtr objects_json(cJSON_PrintUnformatted(objects));
-    return objects_json != nullptr ? std::string(objects_json.get())
-                                   : std::string("[]");
+    if (cJSON_IsArray(objects)) {
+        CJsonStringUniquePtr objects_json(cJSON_PrintUnformatted(objects));
+        return objects_json != nullptr ? std::string(objects_json.get()) : std::string("[]");
+    }
+    return std::unexpected("Detection response is missing result.description or result.objects");
 }
 
 void RemoteMqttClient::PublishAckDirect(esp_mqtt_client_handle_t client, const std::string& topic,
@@ -661,10 +710,12 @@ void RemoteMqttClient::HandleCommandMessage(esp_mqtt_client_handle_t client,
     (void)topic;
     std::string ack_topic;
     std::string state_topic;
+    std::string required_token;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         ack_topic = ack_topic_;
         state_topic = state_topic_;
+        required_token = config_.auth_token;
     }
 
     CJsonUniquePtr root(cJSON_Parse(payload.c_str()));
@@ -685,6 +736,15 @@ void RemoteMqttClient::HandleCommandMessage(esp_mqtt_client_handle_t client,
     if (cmd.empty()) {
         PublishAckDirect(client, ack_topic, req_id, "", false, "Missing cmd field");
         return;
+    }
+
+    if (!required_token.empty()) {
+        cJSON* token_item = cJSON_GetObjectItem(root.get(), "token");
+        if (!cJSON_IsString(token_item) || token_item->valuestring == nullptr ||
+            !ConstantTimeEquals(required_token, token_item->valuestring)) {
+            PublishAckDirect(client, ack_topic, req_id, cmd, false, "Unauthorized: invalid token");
+            return;
+        }
     }
 
     if (cmd == "ping" || cmd == "get_state" || cmd == "get_info" || cmd == "state") {
@@ -755,8 +815,18 @@ void RemoteMqttClient::HandleCommandMessage(esp_mqtt_client_handle_t client,
             return;
         }
         bool on = cJSON_IsTrue(on_item);
-        bool ok = callbacks_.on_light && callbacks_.on_light(on);
-        PublishAckDirect(client, ack_topic, req_id, cmd, ok, on ? "Light ON" : "Light OFF");
+        cJSON* blink_item = cJSON_GetObjectItem(root.get(), "blink_ms");
+        int blink_ms = cJSON_IsNumber(blink_item) ? blink_item->valueint : 0;
+        if (blink_ms != 0) {
+            if (blink_ms < 100)
+                blink_ms = 100;
+            if (blink_ms > 5000)
+                blink_ms = 5000;
+        }
+        bool ok = callbacks_.on_light && callbacks_.on_light(on, blink_ms);
+        Application::GetInstance().Schedule([this]() { PublishStateAsync(); });
+        PublishAckDirect(client, ack_topic, req_id, cmd, ok,
+                         on ? "Light ON (blinking)" : "Light OFF");
         return;
     }
 
@@ -774,16 +844,17 @@ void RemoteMqttClient::HandleCommandMessage(esp_mqtt_client_handle_t client,
             return;
         }
         int vol = vol_item->valueint;
-        if (vol < 0) vol = 0;
-        if (vol > 100) vol = 100;
+        if (vol < 0)
+            vol = 0;
+        if (vol > 100)
+            vol = 100;
         Application::GetInstance().Schedule([this, req_id, cmd, vol]() {
             auto* codec = Board::GetInstance().GetAudioCodec();
             if (codec != nullptr) {
                 codec->SetOutputVolume(vol);
             }
             PublishStateAsync();
-            PublishAckAsync(req_id, cmd, codec != nullptr,
-                            "Volume set to " + std::to_string(vol));
+            PublishAckAsync(req_id, cmd, codec != nullptr, "Volume set to " + std::to_string(vol));
         });
         return;
     }
@@ -824,8 +895,8 @@ void RemoteMqttClient::HandleCommandMessage(esp_mqtt_client_handle_t client,
                     }
                 }
             }
-            CJsonStringUniquePtr printed(
-                arr != nullptr ? cJSON_PrintUnformatted(arr.get()) : nullptr);
+            CJsonStringUniquePtr printed(arr != nullptr ? cJSON_PrintUnformatted(arr.get())
+                                                        : nullptr);
             PublishAckAsync(req_id, cmd, true, "",
                             printed != nullptr ? std::string(printed.get()) : "[]");
         });
@@ -835,6 +906,7 @@ void RemoteMqttClient::HandleCommandMessage(esp_mqtt_client_handle_t client,
     if (cmd == "play" || cmd == "play_audio") {
         cJSON* url_item = cJSON_GetObjectItem(root.get(), "url");
         if (!cJSON_IsString(url_item) || url_item->valuestring == nullptr ||
+            std::strlen(url_item->valuestring) > 512 ||
             (std::strncmp(url_item->valuestring, "http://", 7) != 0 &&
              std::strncmp(url_item->valuestring, "https://", 8) != 0)) {
             PublishAckDirect(client, ack_topic, req_id, cmd, false,
@@ -842,15 +914,15 @@ void RemoteMqttClient::HandleCommandMessage(esp_mqtt_client_handle_t client,
             return;
         }
         std::string url = url_item->valuestring;
-        Application::GetInstance().Schedule([url = std::move(url)]() {
-            Application::GetInstance().StartNotification(url, {});
-        });
+        Application::GetInstance().Schedule(
+            [url = std::move(url)]() { Application::GetInstance().StartNotification(url, {}); });
         PublishAckDirect(client, ack_topic, req_id, cmd, true, "Playing audio URL");
         return;
     }
 
     if (cmd == "stop_audio") {
-        Application::GetInstance().Schedule([]() { Application::GetInstance().StopNotification(); });
+        Application::GetInstance().Schedule(
+            []() { Application::GetInstance().StopNotification(); });
         PublishAckDirect(client, ack_topic, req_id, cmd, true, "Stopped audio");
         return;
     }
@@ -882,16 +954,19 @@ void RemoteMqttClient::HandleCommandMessage(esp_mqtt_client_handle_t client,
         std::string mode = mode_item->valuestring;
         cJSON* interval_item = cJSON_GetObjectItem(root.get(), "interval_ms");
         int interval_ms = cJSON_IsNumber(interval_item) ? interval_item->valueint : 4000;
-        if (interval_ms < 500) interval_ms = 500;
-        if (interval_ms > 30000) interval_ms = 30000;
+        if (interval_ms < 500)
+            interval_ms = 500;
+        if (interval_ms > 30000)
+            interval_ms = 30000;
 
         Application::GetInstance().Schedule([this, req_id, cmd, mode, interval_ms]() {
             bool ok = callbacks_.on_display_mode && callbacks_.on_display_mode(mode, interval_ms);
             if (ok) {
                 PublishStateAsync();
             }
-            PublishAckAsync(req_id, cmd, ok,
-                            ok ? ("Display mode: " + mode) : "Invalid mode; use default or animated");
+            PublishAckAsync(
+                req_id, cmd, ok,
+                ok ? ("Display mode: " + mode) : "Invalid mode; use default or animated");
         });
         return;
     }
@@ -934,8 +1009,7 @@ void RemoteMqttClient::HandleCommandMessage(esp_mqtt_client_handle_t client,
             id_item = cJSON_GetObjectItem(root.get(), "id");
         }
         if (!cJSON_IsNumber(id_item)) {
-            PublishAckDirect(client, ack_topic, req_id, cmd, false,
-                             "Missing numeric schedule_id");
+            PublishAckDirect(client, ack_topic, req_id, cmd, false, "Missing numeric schedule_id");
             return;
         }
         bool ok = false;
@@ -967,10 +1041,11 @@ void RemoteMqttClient::HandleCommandMessage(esp_mqtt_client_handle_t client,
         auto list = SsidManager::GetInstance().GetSsidList();
         CJsonUniquePtr arr(cJSON_CreateArray());
         if (arr != nullptr) {
-            for (const auto& item : list) {
+            for (size_t i = 0; i < list.size(); ++i) {
                 cJSON* obj = cJSON_CreateObject();
                 if (obj != nullptr) {
-                    cJSON_AddStringToObject(obj, "ssid", item.ssid.c_str());
+                    cJSON_AddNumberToObject(obj, "index", static_cast<double>(i));
+                    cJSON_AddStringToObject(obj, "ssid", list[i].ssid.c_str());
                     cJSON_AddItemToArray(arr.get(), obj);
                 }
             }
@@ -978,6 +1053,96 @@ void RemoteMqttClient::HandleCommandMessage(esp_mqtt_client_handle_t client,
         CJsonStringUniquePtr printed(arr != nullptr ? cJSON_PrintUnformatted(arr.get()) : nullptr);
         PublishAckDirect(client, ack_topic, req_id, cmd, true, "",
                          printed != nullptr ? std::string(printed.get()) : "[]");
+        return;
+    }
+
+    if (cmd == "wifi_scan") {
+        if (!callbacks_.on_wifi_scan) {
+            PublishAckDirect(client, ack_topic, req_id, cmd, false, "Wi-Fi scan not supported");
+            return;
+        }
+        if (wifi_scan_in_progress_.exchange(true)) {
+            PublishAckDirect(client, ack_topic, req_id, cmd, false,
+                             "Wi-Fi scan already in progress");
+            return;
+        }
+        struct WifiScanCtx {
+            RemoteMqttClient* self;
+            std::string req_id;
+            std::string cmd;
+        };
+        auto* ctx = new WifiScanCtx{this, req_id, cmd};
+        BaseType_t created = xTaskCreate(
+            [](void* arg) {
+                std::unique_ptr<WifiScanCtx> task_ctx(static_cast<WifiScanCtx*>(arg));
+                std::string json = task_ctx->self->callbacks_.on_wifi_scan();
+                task_ctx->self->wifi_scan_in_progress_.store(false);
+                task_ctx->self->PublishAckAsync(task_ctx->req_id, task_ctx->cmd, true, "", json);
+                vTaskDelete(nullptr);
+            },
+            "mqtt_wifi_scan", 4096, ctx, 2, nullptr);
+        if (created != pdPASS) {
+            delete ctx;
+            wifi_scan_in_progress_.store(false);
+            PublishAckDirect(client, ack_topic, req_id, cmd, false,
+                             "Failed to start Wi-Fi scan task");
+        }
+        return;
+    }
+
+    if (cmd == "wifi_add") {
+        cJSON* ssid_item = cJSON_GetObjectItem(root.get(), "ssid");
+        cJSON* pass_item = cJSON_GetObjectItem(root.get(), "password");
+        if (!cJSON_IsString(ssid_item) || ssid_item->valuestring == nullptr) {
+            PublishAckDirect(client, ack_topic, req_id, cmd, false, "Missing ssid field");
+            return;
+        }
+        std::string ssid = ssid_item->valuestring;
+        std::string pass = (cJSON_IsString(pass_item) && pass_item->valuestring != nullptr)
+                               ? pass_item->valuestring
+                               : "";
+        std::string msg;
+        bool ok = callbacks_.on_wifi_add && callbacks_.on_wifi_add(ssid, pass, msg);
+        PublishAckDirect(client, ack_topic, req_id, cmd, ok, msg);
+        return;
+    }
+
+    if (cmd == "wifi_select" || cmd == "wifi_delete") {
+        cJSON* idx_item = cJSON_GetObjectItem(root.get(), "index");
+        cJSON* ssid_item = cJSON_GetObjectItem(root.get(), "ssid");
+        int index = cJSON_IsNumber(idx_item) ? idx_item->valueint : -1;
+        std::string ssid = (cJSON_IsString(ssid_item) && ssid_item->valuestring != nullptr)
+                               ? ssid_item->valuestring
+                               : "";
+        if (index < 0 && ssid.empty()) {
+            PublishAckDirect(client, ack_topic, req_id, cmd, false, "Missing index or ssid");
+            return;
+        }
+        std::string msg;
+        bool ok = false;
+        if (cmd == "wifi_select") {
+            ok = callbacks_.on_wifi_select && callbacks_.on_wifi_select(index, ssid, msg);
+        } else {
+            ok = callbacks_.on_wifi_delete && callbacks_.on_wifi_delete(index, ssid, msg);
+        }
+        PublishAckDirect(client, ack_topic, req_id, cmd, ok, msg);
+        if (cmd == "wifi_select" && ok) {
+            if (reboot_timer_ != nullptr) {
+                esp_timer_stop(reboot_timer_);
+                esp_timer_start_once(reboot_timer_, kRebootDelayUs);
+            } else {
+                Application::GetInstance().Schedule([]() { Application::GetInstance().Reboot(); });
+            }
+        }
+        return;
+    }
+
+    if (cmd == "wifi_config_mode") {
+        PublishAckDirect(client, ack_topic, req_id, cmd, true,
+                         "Entering Wi-Fi AP config / Offline control mode");
+        if (callbacks_.on_wifi_config_mode) {
+            callbacks_.on_wifi_config_mode();
+        }
         return;
     }
 
