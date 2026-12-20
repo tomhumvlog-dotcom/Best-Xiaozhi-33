@@ -1,0 +1,8 @@
+fastapi>=0.115,<1.0
+httpx>=0.27,<1.0
+groq>=0.31,<2.0
+pillow>=10.0,<13.0
+python-multipart>=0.0.9
+edge-tts>=6.1
+gTTS>=2.5
+uvicorn[standard]>=0.30,<1.0
