@@ -4,6 +4,8 @@
 #include <esp_timer.h>
 #include <mqtt_client.h>
 
+#include <condition_variable>
+#include <expected>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -46,6 +48,7 @@ public:
 
     bool IsConnected() const;
     std::string GetStatusJson() const;
+    std::expected<std::string, std::string> DetectObjects(const std::string& question);
 
     static RemoteMqttConfig LoadConfig();
     static std::string GetDefaultPrefix();
@@ -54,6 +57,11 @@ private:
     RemoteMqttCallbacks callbacks_;
     mutable std::recursive_mutex lifecycle_mutex_;
     mutable std::mutex state_mutex_;
+    std::mutex vision_mutex_;
+    std::condition_variable vision_cv_;
+    std::string vision_response_id_;
+    std::string vision_response_;
+    bool vision_response_ready_ = false;
 
     esp_mqtt_client_handle_t client_ = nullptr;
     esp_timer_handle_t telemetry_timer_ = nullptr;

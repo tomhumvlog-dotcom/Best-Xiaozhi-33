@@ -15,6 +15,7 @@
 #include <esp_netif.h>
 #include <esp_system.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -394,6 +395,12 @@ void RemoteMqttClient::HandleEvent(esp_mqtt_event_handle_t event) {
             }
             ESP_LOGI(TAG, "Connected to broker, subscribing to %s", cmd_topic.c_str());
             esp_mqtt_client_subscribe_single(event->client, cmd_topic.c_str(), 1);
+            std::string vision_response_topic;
+            {
+                std::lock_guard<std::mutex> lock(state_mutex_);
+                vision_response_topic = config_.prefix + "/vision/response";
+            }
+            esp_mqtt_client_subscribe_single(event->client, vision_response_topic.c_str(), 1);
             esp_mqtt_client_publish(event->client, status_topic.c_str(), "online", 6, 1, 1);
 
             if (telemetry_timer_ != nullptr) {
@@ -441,7 +448,25 @@ void RemoteMqttClient::HandleEvent(esp_mqtt_event_handle_t event) {
                 std::string payload = std::move(rx_payload_);
                 rx_topic_.clear();
                 rx_payload_.clear();
-                HandleCommandMessage(event->client, topic, payload);
+                std::string vision_response_topic;
+                {
+                    std::lock_guard<std::mutex> lock(state_mutex_);
+                    vision_response_topic = config_.prefix + "/vision/response";
+                }
+                if (topic == vision_response_topic) {
+                    CJsonUniquePtr response(cJSON_Parse(payload.c_str()));
+                    cJSON* id = response ? cJSON_GetObjectItem(response.get(), "id") : nullptr;
+                    if (cJSON_IsString(id)) {
+                        std::lock_guard<std::mutex> lock(vision_mutex_);
+                        if (std::string(id->valuestring) == vision_response_id_) {
+                            vision_response_ = payload;
+                            vision_response_ready_ = true;
+                            vision_cv_.notify_one();
+                        }
+                    }
+                } else {
+                    HandleCommandMessage(event->client, topic, payload);
+                }
             }
             break;
         }
@@ -521,6 +546,64 @@ bool RemoteMqttClient::PublishRaw(const std::string& topic, const std::string& p
     int msg_id = esp_mqtt_client_publish(client_, topic.c_str(), payload.data(),
                                          static_cast<int>(payload.size()), qos, retain);
     return msg_id >= 0;
+}
+
+std::expected<std::string, std::string> RemoteMqttClient::DetectObjects(
+    const std::string& question) {
+    const std::string request_id = std::to_string(esp_timer_get_time());
+    std::string request_topic;
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        if (!connected_ || client_ == nullptr) {
+            return std::unexpected("Remote MQTT is disconnected");
+        }
+        request_topic = config_.prefix + "/vision/request";
+    }
+
+    CJsonUniquePtr request(cJSON_CreateObject());
+    if (request == nullptr) {
+        return std::unexpected("Failed to create vision request");
+    }
+    cJSON_AddStringToObject(request.get(), "id", request_id.c_str());
+    cJSON_AddStringToObject(request.get(), "question", question.c_str());
+    CJsonStringUniquePtr request_json(cJSON_PrintUnformatted(request.get()));
+    if (request_json == nullptr) {
+        return std::unexpected("Failed to serialize vision request");
+    }
+
+    std::unique_lock<std::mutex> lock(vision_mutex_);
+    vision_response_id_ = request_id;
+    vision_response_.clear();
+    vision_response_ready_ = false;
+    if (!PublishRaw(request_topic, request_json.get(), 0, 0)) {
+        vision_response_id_.clear();
+        return std::unexpected("Failed to publish webcam capture request");
+    }
+    if (!vision_cv_.wait_for(lock, std::chrono::seconds(45),
+                             [this]() { return vision_response_ready_; })) {
+        vision_response_id_.clear();
+        return std::unexpected("Timed out waiting for the webcam/API response");
+    }
+    std::string payload = std::move(vision_response_);
+    vision_response_id_.clear();
+    vision_response_ready_ = false;
+    lock.unlock();
+
+    CJsonUniquePtr response(cJSON_Parse(payload.c_str()));
+    cJSON* status = response ? cJSON_GetObjectItem(response.get(), "status") : nullptr;
+    if (!cJSON_IsString(status) || strcmp(status->valuestring, "ok") != 0) {
+        cJSON* error = response ? cJSON_GetObjectItem(response.get(), "error") : nullptr;
+        return std::unexpected(cJSON_IsString(error) ? error->valuestring
+                                                     : "Webcam detection failed");
+    }
+    cJSON* result = cJSON_GetObjectItem(response.get(), "result");
+    cJSON* objects = cJSON_IsObject(result) ? cJSON_GetObjectItem(result, "objects") : nullptr;
+    if (!cJSON_IsArray(objects)) {
+        return std::unexpected("Detection response is missing objects[]");
+    }
+    CJsonStringUniquePtr objects_json(cJSON_PrintUnformatted(objects));
+    return objects_json != nullptr ? std::string(objects_json.get())
+                                   : std::string("[]");
 }
 
 void RemoteMqttClient::PublishAckDirect(esp_mqtt_client_handle_t client, const std::string& topic,

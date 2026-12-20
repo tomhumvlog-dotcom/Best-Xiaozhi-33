@@ -642,6 +642,20 @@ private:
                 Application::GetInstance().StartNotification(url, {});
                 return true;
             });
+        mcp_server.AddTool(
+            "self.camera.identify_webcam",
+            "Capture an image from the computer webcam connected to the XiaoZhi MQTT web page and "
+            "identify objects using the local detection API. Use this when the user asks what an "
+            "object is or asks you to look at something. The web page must be open, connected to "
+            "MQTT, and allowed to use the webcam.",
+            PropertyList({Property("question", kPropertyTypeString, "What is in this image?")}),
+            [this](const PropertyList& properties) -> ToolResult {
+                if (remote_mqtt_ == nullptr) {
+                    return std::unexpected("Remote MQTT is not initialized");
+                }
+                return remote_mqtt_->DetectObjects(
+                    properties["question"].value<std::string>());
+            });
     }
 
     bool QueueMotorCommand(MotorAction action, int duration_ms) {

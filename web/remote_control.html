@@ -99,6 +99,9 @@
             <button class="tab-btn px-4 py-2 rounded-lg text-sm font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800 whitespace-nowrap" data-tab="tab-chat">
                 <i class="fa-solid fa-comments mr-1.5"></i> Chat & Cảm xúc
             </button>
+            <button class="tab-btn px-4 py-2 rounded-lg text-sm font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800 whitespace-nowrap" data-tab="tab-webcam">
+                <i class="fa-solid fa-camera mr-1.5"></i> Webcam
+            </button>
             <button class="tab-btn px-4 py-2 rounded-lg text-sm font-medium text-gray-400 hover:text-white bg-gray-900 border border-gray-800 whitespace-nowrap" data-tab="tab-audio">
                 <i class="fa-solid fa-music mr-1.5"></i> Âm thanh & Nhạc
             </button>
@@ -238,6 +241,31 @@
             </div>
         </section>
 
+        <!-- TAB: Computer webcam vision -->
+        <section id="tab-webcam" class="tab-panel hidden space-y-5">
+            <div class="bg-gray-900 border border-gray-800 rounded-xl p-5 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 class="text-base font-semibold text-white">Webcam máy tính</h2>
+                        <p class="text-xs text-gray-400 mt-1">Cho phép camera để xem trước. Khi XiaoZhi gọi tool, trang sẽ chụp một khung hình và gửi tới API nhận diện.</p>
+                    </div>
+                    <span id="webcam-status" class="text-xs text-gray-400">Webcam chưa bật</span>
+                </div>
+                <video id="webcam-preview" autoplay muted playsinline class="w-full max-h-[28rem] bg-gray-950 object-contain rounded-lg border border-gray-700"></video>
+                <div class="flex flex-wrap gap-3">
+                    <button id="webcam-toggle" onclick="toggleWebcam()" class="bg-brand-600 hover:bg-brand-500 text-white px-4 py-2 rounded-lg text-sm">Bật webcam / cấp quyền</button>
+                    <label class="flex-1 min-w-64 text-xs text-gray-300">API nhận diện
+                        <input id="vision-api-url" type="url" value="http://127.0.0.1:8000/api/detect" class="mt-1 w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-white font-mono">
+                    </label>
+                </div>
+                <div class="flex flex-wrap items-center gap-3">
+                    <button onclick="checkVisionApi()" class="bg-sky-700 hover:bg-sky-600 text-white px-4 py-2 rounded-lg text-sm">Kết nối / kiểm tra API</button>
+                    <span id="vision-api-status" class="text-xs text-gray-400">API chưa kiểm tra</span>
+                </div>
+                <p class="text-xs text-gray-500">Nhấn kiểm tra API để cấp quyền truy cập loopback trước khi XiaoZhi gọi tool. Trang cần HTTPS hoặc localhost; API cần cho phép CORS.</p>
+            </div>
+        </section>
+
         <!-- TAB: Audio & Music -->
         <section id="tab-audio" class="tab-panel hidden bg-gray-900 border border-gray-800 rounded-xl p-5 space-y-6">
             <div>
@@ -373,6 +401,7 @@
     <script>
         let client = null;
         let isConnected = false;
+        let webcamStream = null;
         let config = {
             broker: 'wss://broker.emqx.io:8084/mqtt',
             prefix: '',
@@ -507,6 +536,7 @@
                 client.subscribe(`${config.prefix}/status`, { qos: 1 });
                 client.subscribe(`${config.prefix}/state`, { qos: 0 });
                 client.subscribe(`${config.prefix}/ack`, { qos: 0 });
+                client.subscribe(`${config.prefix}/vision/request`, { qos: 0 });
                 sendCmd({ cmd: 'ping' }, true);
             });
 
@@ -522,6 +552,10 @@
 
             client.on('message', (topic, payloadBuf) => {
                 const msg = payloadBuf.toString();
+                if (topic === `${config.prefix}/vision/request`) {
+                    handleVisionRequest(msg);
+                    return;
+                }
                 if (topic === `${config.prefix}/status`) {
                     setDeviceBadge(msg.trim() === 'online');
                     appendLog(`STATUS: ${msg}`, 'text-amber-300');
@@ -539,6 +573,108 @@
                     appendLog(`RAW (${topic}): ${msg}`);
                 }
             });
+        }
+
+        async function startWebcam() {
+            const status = document.getElementById('webcam-status');
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                status.innerText = 'Trình duyệt cần HTTPS hoặc localhost để dùng webcam';
+                return false;
+            }
+            try {
+                if (!webcamStream) {
+                    webcamStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                }
+                const video = document.getElementById('webcam-preview');
+                video.srcObject = webcamStream;
+                await video.play();
+                status.innerText = 'Webcam sẵn sàng';
+                document.getElementById('webcam-toggle').innerText = 'Tắt webcam';
+                return true;
+            } catch (error) {
+                status.innerText = 'Không mở được webcam: ' + error.message;
+                return false;
+            }
+        }
+
+        function toggleWebcam() {
+            if (webcamStream) {
+                webcamStream.getTracks().forEach(track => track.stop());
+                webcamStream = null;
+                document.getElementById('webcam-preview').srcObject = null;
+                document.getElementById('webcam-status').innerText = 'Webcam đã tắt';
+                document.getElementById('webcam-toggle').innerText = 'Bật webcam / cấp quyền';
+                return;
+            }
+            startWebcam();
+        }
+
+        async function checkVisionApi() {
+            const status = document.getElementById('vision-api-status');
+            try {
+                const healthUrl = new URL(document.getElementById('vision-api-url').value.trim());
+                healthUrl.pathname = '/health';
+                healthUrl.search = '';
+                const response = await fetch(healthUrl, { targetAddressSpace: 'loopback' });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const health = await response.json();
+                if (health.status !== 'ok') throw new Error('API health check thất bại');
+                status.innerText = 'API đã kết nối';
+                showToast('Đã kết nối API nhận diện');
+            } catch (error) {
+                const detail = error instanceof TypeError
+                    ? `${error.message}. Cho phép Loopback/Local Network trong quyền trang Chrome/Edge; kiểm tra trang HTTPS và CORS.`
+                    : error.message;
+                status.innerText = 'Không kết nối được API: ' + detail;
+                showToast('Lỗi API: ' + detail, 'err');
+            }
+        }
+
+        async function handleVisionRequest(raw) {
+            let request;
+            try {
+                request = JSON.parse(raw);
+                if (!request.id) throw new Error('Thiếu mã yêu cầu');
+                appendLog(`Webcam request [${request.id}]`, 'text-amber-300');
+                document.getElementById('webcam-status').innerText = 'Đang chụp và nhận diện…';
+                if (!await startWebcam()) throw new Error('Webcam chưa được cấp quyền');
+
+                const video = document.getElementById('webcam-preview');
+                if (!video.videoWidth || !video.videoHeight) throw new Error('Webcam chưa có hình ảnh');
+                const canvas = document.createElement('canvas');
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                canvas.getContext('2d').drawImage(video, 0, 0);
+                const image = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+                if (!image) throw new Error('Không tạo được ảnh JPEG');
+
+                const form = new FormData();
+                form.append('image', image, 'webcam.jpg');
+                const apiUrl = document.getElementById('vision-api-url').value.trim();
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    body: form,
+                    targetAddressSpace: 'loopback'
+                });
+                if (!response.ok) throw new Error(`API trả HTTP ${response.status}`);
+                const result = await response.json();
+                if (!Array.isArray(result.objects)) throw new Error('API thiếu trường objects[]');
+                publishVisionResponse({ id: request.id, status: 'ok', result: { objects: result.objects } });
+                document.getElementById('webcam-status').innerText = `Đã nhận diện ${result.objects.length} vật thể`;
+            } catch (error) {
+                const detail = error instanceof TypeError
+                    ? `${error.message}. Hãy cho phép trang truy cập mạng loopback/ứng dụng trên thiết bị trong quyền của Chrome/Edge và kiểm tra API/CORS.`
+                    : error.message;
+                document.getElementById('webcam-status').innerText = 'Lỗi nhận diện: ' + detail;
+                if (request && request.id) publishVisionResponse({ id: request.id, status: 'error', error: detail });
+                showToast('Lỗi webcam/API: ' + detail, 'err');
+            }
+        }
+
+        function publishVisionResponse(payload) {
+            if (!client || !isConnected) return;
+            client.publish(`${config.prefix}/vision/response`, JSON.stringify(payload), { qos: 0 });
+            appendLog(`Vision response [${payload.id}]: ${payload.status}`, payload.status === 'ok' ? 'text-emerald-300' : 'text-red-400');
         }
 
         function updateTelemetryUI(d) {
