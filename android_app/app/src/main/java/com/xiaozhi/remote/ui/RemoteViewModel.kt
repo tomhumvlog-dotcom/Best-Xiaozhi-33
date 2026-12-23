@@ -29,7 +29,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     val chatHistory = mqttManager.chatHistory
     val schedules = mqttManager.schedules
     val savedWifiSsids = mqttManager.savedWifiSsids
-    val scannedWifiNetworks = mqttManager.scannedWifiNetworks
     val logs = mqttManager.logs
 
     private val _config = MutableStateFlow(configStore.load())
@@ -43,9 +42,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _volumeValue = MutableStateFlow(50)
     val volumeValue: StateFlow<Int> = _volumeValue.asStateFlow()
-
-    private val _lampBlinkMs = MutableStateFlow(500)
-    val lampBlinkMs: StateFlow<Int> = _lampBlinkMs.asStateFlow()
 
     private val _githubTracks = MutableStateFlow<List<MusicTrack>>(emptyList())
     val githubTracks: StateFlow<List<MusicTrack>> = _githubTracks.asStateFlow()
@@ -69,9 +65,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             mqttManager.telemetry.collect { telem ->
                 _volumeValue.value = telem.volume.coerceIn(0, 100)
-                if (telem.lightBlinkMs in 100..5000) {
-                    _lampBlinkMs.value = telem.lightBlinkMs
-                }
             }
         }
         loadGithubTracks()
@@ -86,7 +79,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             when (tab) {
                 RemoteTab.CHAT -> mqttManager.sendCommand("chat_history", silent = true)
                 RemoteTab.SCHEDULE -> mqttManager.sendCommand("schedule_list", silent = true)
-                RemoteTab.SYSTEM -> mqttManager.sendCommand("wifi_list", silent = true)
                 else -> Unit
             }
         }
@@ -158,14 +150,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun setLampBlinkMs(ms: Int) {
-        _lampBlinkMs.value = ms.coerceIn(100, 5000)
-    }
-
     fun setLight(on: Boolean) {
-        val params = if (on) mapOf("on" to true, "blink_ms" to _lampBlinkMs.value) else mapOf("on" to false)
-        if (mqttManager.sendCommand("light", params)) {
-            showToast(if (on) "Đã bật đèn nhấp nháy (${_lampBlinkMs.value}ms)" else "Đã tắt đèn")
+        if (mqttManager.sendCommand("light", mapOf("on" to on))) {
+            showToast(if (on) "Đã bật đèn" else "Đã tắt đèn")
         }
     }
 
@@ -278,31 +265,6 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadWifiList() {
         mqttManager.sendCommand("wifi_list")
-    }
-
-    fun scanWifi() {
-        mqttManager.sendCommand("wifi_scan")
-    }
-
-    fun addWifi(ssid: String, password: String): Boolean {
-        val trimmed = ssid.trim()
-        if (trimmed.isEmpty()) {
-            showToast("Vui lòng nhập SSID Wi-Fi", isError = true)
-            return false
-        }
-        return mqttManager.sendCommand("wifi_add", mapOf("ssid" to trimmed, "password" to password))
-    }
-
-    fun selectWifi(index: Int) {
-        mqttManager.sendCommand("wifi_select", mapOf("index" to index))
-    }
-
-    fun deleteWifi(index: Int) {
-        mqttManager.sendCommand("wifi_delete", mapOf("index" to index))
-    }
-
-    fun enterWifiConfigMode() {
-        mqttManager.sendCommand("wifi_config_mode")
     }
 
     fun rebootDevice() {

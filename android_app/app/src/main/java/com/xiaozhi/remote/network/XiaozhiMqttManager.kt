@@ -8,8 +8,6 @@ import com.xiaozhi.remote.data.LogEntry
 import com.xiaozhi.remote.data.LogLevel
 import com.xiaozhi.remote.data.MqttConfig
 import com.xiaozhi.remote.data.RobotTelemetry
-import com.xiaozhi.remote.data.SavedWifiItem
-import com.xiaozhi.remote.data.ScannedWifiItem
 import com.xiaozhi.remote.data.ScheduleItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,11 +65,8 @@ class XiaozhiMqttManager {
     private val _schedules = MutableStateFlow<List<ScheduleItem>>(emptyList())
     val schedules: StateFlow<List<ScheduleItem>> = _schedules.asStateFlow()
 
-    private val _savedWifiSsids = MutableStateFlow<List<SavedWifiItem>?>(null)
-    val savedWifiSsids: StateFlow<List<SavedWifiItem>?> = _savedWifiSsids.asStateFlow()
-
-    private val _scannedWifiNetworks = MutableStateFlow<List<ScannedWifiItem>>(emptyList())
-    val scannedWifiNetworks: StateFlow<List<ScannedWifiItem>> = _scannedWifiNetworks.asStateFlow()
+    private val _savedWifiSsids = MutableStateFlow<List<String>?>(null)
+    val savedWifiSsids: StateFlow<List<String>?> = _savedWifiSsids.asStateFlow()
 
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
@@ -138,13 +133,16 @@ class XiaozhiMqttManager {
                     override fun deliveryComplete(token: IMqttDeliveryToken?) = Unit
                 })
 
+                var proceed = true
                 synchronized(lock) {
                     if (!isCurrentSession(currentSession)) {
                         runCatching { mqttClient.close() }
-                        return@launch
+                        proceed = false
+                    } else {
+                        client = mqttClient
                     }
-                    client = mqttClient
                 }
+                if (!proceed) return@launch
 
                 val options = MqttConnectOptions().apply {
                     isCleanSession = true
@@ -171,7 +169,7 @@ class XiaozhiMqttManager {
                     }
                 })
             } catch (e: Exception) {
-                if (!isCurrentSession(currentSession)) return
+                if (!isCurrentSession(currentSession)) return@launch
                 _brokerState.value = BrokerConnectionState.DISCONNECTED
                 val reason = e.message ?: "URL Broker không hợp lệ"
                 appendLog("Init error: $reason", LogLevel.ERROR)
@@ -199,11 +197,9 @@ class XiaozhiMqttManager {
     ): Boolean {
         val currentClient: MqttAsyncClient?
         val prefix: String
-        val authToken: String
         synchronized(lock) {
             currentClient = client
             prefix = activeConfig.prefix
-            authToken = activeConfig.authToken.trim()
         }
 
         if (currentClient == null || _brokerState.value != BrokerConnectionState.CONNECTED || prefix.isEmpty()) {
@@ -215,9 +211,6 @@ class XiaozhiMqttManager {
 
         val jsonObj = JSONObject().apply {
             put("id", System.currentTimeMillis().toString(36))
-            if (authToken.isNotEmpty()) {
-                put("token", authToken)
-            }
             put("cmd", cmd)
             params.forEach { (key, value) ->
                 if (value != null) {
@@ -233,7 +226,7 @@ class XiaozhiMqttManager {
                 isRetained = false
             }
             currentClient.publish("$prefix/cmd", message)
-            appendLog("CMD -> $cmd $params", LogLevel.TX)
+            appendLog("CMD -> $payload", LogLevel.TX)
             true
         } catch (e: Exception) {
             appendLog("Publish error: ${e.message}", LogLevel.ERROR)
@@ -314,10 +307,7 @@ class XiaozhiMqttManager {
             battery = if (json.has("battery")) json.optInt("battery", current.battery) else current.battery,
             charging = json.optBoolean("charging", current.charging),
             ip = json.optString("ip", current.ip).ifEmpty { "--" },
-            wifiSsid = if (json.has("wifi_ssid")) json.optString("wifi_ssid", "") else current.wifiSsid,
-            lightOn = if (json.has("light_on")) json.optBoolean("light_on", false) else current.lightOn,
-            lightBlinkMs = if (json.has("light_blink_ms")) json.optInt("light_blink_ms", 500).coerceIn(100, 5000) else current.lightBlinkMs,
-            authRequired = if (json.has("auth_required")) json.optBoolean("auth_required", false) else current.authRequired,
+            distanceCm = if (json.has("distance_cm")) json.optInt("distance_cm", -1) else current.distanceCm,
             uptimeSec = if (json.has("uptime")) json.optLong("uptime", current.uptimeSec) else current.uptimeSec,
             freeRamBytes = if (json.has("free_ram")) json.optLong("free_ram", current.freeRamBytes) else current.freeRamBytes,
             volume = if (json.has("volume")) json.optInt("volume", current.volume).coerceIn(0, 100) else current.volume,
@@ -387,40 +377,14 @@ class XiaozhiMqttManager {
 
             "wifi_list" -> {
                 val arr = ack.optJSONArray("data") ?: JSONArray()
-                val items = buildList {
+                val ssids = buildList {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
                         val ssid = obj.optString("ssid", "")
-                        if (ssid.isNotEmpty()) {
-                            add(SavedWifiItem(index = obj.optInt("index", i), ssid = ssid))
-                        }
+                        if (ssid.isNotEmpty()) add(ssid)
                     }
                 }
-                _savedWifiSsids.value = items
-            }
-
-            "wifi_scan" -> {
-                val arr = ack.optJSONArray("data") ?: JSONArray()
-                val items = buildList {
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val ssid = obj.optString("ssid", "")
-                        if (ssid.isNotEmpty()) {
-                            add(ScannedWifiItem(ssid = ssid, rssi = obj.optInt("rssi", -100)))
-                        }
-                    }
-                }
-                _scannedWifiNetworks.value = items
-                emitToast("Tìm thấy ${items.size} mạng Wi-Fi")
-            }
-
-            "wifi_add", "wifi_delete" -> {
-                emitToast(message.ifEmpty { "Đã cập nhật Wi-Fi" })
-                sendCommand("wifi_list", silent = true)
-            }
-
-            "wifi_select", "wifi_config_mode" -> {
-                emitToast(message.ifEmpty { "Thiết bị đang chuyển chế độ Wi-Fi" })
+                _savedWifiSsids.value = ssids
             }
 
             "chat_text" -> {
